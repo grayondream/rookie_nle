@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <memory>
 
 #include "graph/edit_graph.h"
@@ -106,6 +107,52 @@ TEST(GraphBuilderTest, ChainsEffectsAndInsertsImplicitConvert) {
     EXPECT_EQ(effect_nodes, 1);
     EXPECT_EQ(convert_nodes, 1);
     EXPECT_TRUE(graph->validate().ok());
+}
+
+TEST(GraphBuilderTest, InsertsDecoderNodeAndOptionalEncoderNode) {
+    Timeline timeline = make_timeline();
+    Track track;
+    track.id = generate_uuid_v7();
+    track.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(track).ok());
+    ASSERT_TRUE(timeline.add_clip(track.id, make_clip(0, 10)).ok());
+
+    GraphBuilder builder;
+    auto decoded = builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(decoded.ok());
+    int decoder_nodes = 0;
+    int encoder_nodes = 0;
+    for (const auto& [id, node] : decoded.value()->nodes()) {
+        (void)id;
+        if (node->type() == NodeType::Decoder) {
+            ++decoder_nodes;
+            EXPECT_EQ(node->gpu_work().kind, GpuWorkKind::DecodeUpload);
+        }
+        if (node->type() == NodeType::Encoder) {
+            ++encoder_nodes;
+        }
+    }
+    EXPECT_EQ(decoder_nodes, 1);
+    EXPECT_EQ(encoder_nodes, 0);
+
+    GraphBuilderOptions encode_options;
+    encode_options.encode_output_path =
+        std::filesystem::temp_directory_path() / "rookie_nle_builder_encode.mp4";
+    encode_options.encode_options.codec = "mpeg4";
+    encode_options.encode_options.bitrate = 800000;
+    GraphBuilder encoding_builder(encode_options);
+    auto encoded = encoding_builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(encoded.ok());
+    encoder_nodes = 0;
+    for (const auto& [id, node] : encoded.value()->nodes()) {
+        (void)id;
+        if (node->type() == NodeType::Encoder) {
+            ++encoder_nodes;
+            EXPECT_EQ(node->gpu_work().kind, GpuWorkKind::EncodeReadback);
+        }
+    }
+    EXPECT_EQ(encoder_nodes, 1);
+    EXPECT_TRUE(encoded.value()->validate().ok());
 }
 
 TEST(GraphBuilderTest, SkipsDisabledTrack) {

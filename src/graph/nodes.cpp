@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "media/video_decoder.h"
+#include "media/video_encoder.h"
 
 namespace rookie::nle {
 namespace {
@@ -202,18 +203,18 @@ bool is_model_effect(EffectType type) {
 
 }  // namespace
 
-struct ClipSourceNode::DecoderState {
+struct DecoderNode::Runtime {
     std::mutex mutex{};
-    std::string path{};
-    int stream_index{0};
-    Resolution resolution{};
     std::optional<VideoDecoder> decoder{};
     std::optional<FrameData> last_frame{};
     FrameNumber next_frame{0};
     bool unavailable{false};
 };
 
-ClipSourceNode::~ClipSourceNode() = default;
+struct EncoderNode::Runtime {
+    std::mutex mutex{};
+    std::optional<VideoEncoder> encoder{};
+};
 
 std::size_t frame_byte_size(const PortDesc& desc) noexcept {
     if (!desc.resolution.valid()) {
@@ -273,76 +274,6 @@ GpuWorkDesc ClipSourceNode::gpu_work() const {
     return work;
 }
 
-bool ClipSourceNode::try_decode_frame(const MediaRef& media, FrameNumber source_frame,
-                                      FrameData& data) const {
-    if (media.offline || output_desc_.format != PixelFormat::RGBA8Unorm ||
-        !output_desc_.resolution.valid()) {
-        return false;
-    }
-    if (decoder_state_ == nullptr) {
-        decoder_state_ = std::make_unique<DecoderState>();
-    }
-    DecoderState& state = *decoder_state_;
-    const std::lock_guard<std::mutex> lock(state.mutex);
-    if (state.unavailable) {
-        return false;
-    }
-    if (!state.decoder.has_value() || state.path != media.path ||
-        state.stream_index != media.stream_index ||
-        state.resolution != output_desc_.resolution) {
-        state.decoder.reset();
-        state.last_frame.reset();
-        state.path = media.path;
-        state.stream_index = media.stream_index;
-        state.resolution = output_desc_.resolution;
-        state.next_frame = 0;
-        state.unavailable = false;
-        VideoDecodeOptions options;
-        options.stream_index = media.stream_index;
-        options.target_resolution = output_desc_.resolution;
-        options.target_format = PixelFormat::RGBA8Unorm;
-        auto opened = VideoDecoder::open(media.path, options);
-        if (!opened.ok()) {
-            state.unavailable = true;
-            return false;
-        }
-        state.decoder.emplace(std::move(opened).value());
-    }
-    if (state.last_frame.has_value() && state.last_frame->source_frame == source_frame) {
-        data = *state.last_frame;
-        return true;
-    }
-
-    std::optional<FrameData> decoded;
-    if (source_frame == state.next_frame) {
-        auto frame = state.decoder->decode_next();
-        if (!frame.ok() || !frame.value().has_value()) {
-            return false;
-        }
-        decoded = std::move(*frame.value());
-        state.next_frame = source_frame + 1;
-    } else {
-        const auto seek = state.decoder->seek(source_frame);
-        if (!seek.ok()) {
-            return false;
-        }
-        auto frame = state.decoder->decode_next();
-        if (!frame.ok() || !frame.value().has_value()) {
-            return false;
-        }
-        decoded = std::move(*frame.value());
-        state.next_frame = source_frame + 1;
-    }
-    if (!decoded.has_value()) {
-        return false;
-    }
-    decoded->desc = output_desc_;
-    decoded->source_frame = source_frame;
-    state.last_frame = *decoded;
-    data = std::move(*decoded);
-    return true;
-}
-
 void ClipSourceNode::execute(FrameContext& context) {
     const MediaRef* media = clip_.media_source();
     if (media == nullptr) {
@@ -353,19 +284,13 @@ void ClipSourceNode::execute(FrameContext& context) {
     FrameData data;
     data.desc = output_desc_;
     data.source_frame = clamp_frame(mapper_.map(context.frame), clip_.source_range);
+    data.bytes.assign(frame_byte_size(output_desc_), 0);
     if (media->offline || clip_.flags.offline) {
-        data.bytes.assign(frame_byte_size(output_desc_), 0);
         data.transparent = true;
         data.content_signature = hash_string("offline:" + media->path);
         store_output(context, std::move(data));
         return;
     }
-    FrameData decoded;
-    if (try_decode_frame(*media, data.source_frame, decoded)) {
-        store_output(context, std::move(decoded));
-        return;
-    }
-    data.bytes.assign(frame_byte_size(output_desc_), 0);
 
     const ContentHasher seed_hasher = [&]() {
         ContentHasher hasher;
@@ -446,6 +371,214 @@ std::optional<ResourceLease> ClipSourceNode::lease() const {
     lease.proxy_mode = proxy_mode_;
     lease.estimated_bytes = static_cast<std::uint64_t>(frame_byte_size(output_desc_)) * 3ULL;
     return lease;
+}
+
+DecoderNode::DecoderNode(NodeId id, MediaRef media, PortDesc output_desc)
+    : NodeBase(id, 1),
+      media_(std::move(media)),
+      output_desc_(output_desc),
+      runtime_(std::make_unique<Runtime>()) {}
+
+DecoderNode::~DecoderNode() = default;
+
+PortDesc DecoderNode::input_desc(int index) const {
+    (void)index;
+    return output_desc_;
+}
+
+PortDesc DecoderNode::output_desc(int index) const {
+    (void)index;
+    return output_desc_;
+}
+
+GpuWorkDesc DecoderNode::gpu_work() const {
+    GpuWorkDesc work;
+    work.kind = GpuWorkKind::DecodeUpload;
+    for (const ResourceSlot& slot : input_slots()) {
+        if (!slot.is_nil()) {
+            work.inputs.push_back(slot);
+        }
+    }
+    work.outputs = {ResourceSlot{id_, 0}};
+    work.params = signature_param_block(content_signature());
+    work.required_caps = kGpuCapHardwareDecode;
+    return work;
+}
+
+void DecoderNode::execute(FrameContext& context) {
+    const FrameData* input = fetch_input(context, 0);
+    if (input == nullptr) {
+        context.record_error(ErrorCategory::Frame, base::ErrorCode::kInvalidArgument,
+                             "decoder input is missing", id_);
+        return;
+    }
+    if (media_.offline || output_desc_.format != PixelFormat::RGBA8Unorm ||
+        !output_desc_.resolution.valid()) {
+        store_output(context, *input);
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (runtime_->unavailable) {
+        store_output(context, *input);
+        return;
+    }
+    if (!runtime_->decoder.has_value()) {
+        VideoDecodeOptions options;
+        options.stream_index = media_.stream_index;
+        options.target_resolution = output_desc_.resolution;
+        options.target_format = PixelFormat::RGBA8Unorm;
+        auto opened = VideoDecoder::open(media_.path, options);
+        if (!opened.ok()) {
+            runtime_->unavailable = true;
+            store_output(context, *input);
+            return;
+        }
+        runtime_->decoder.emplace(std::move(opened).value());
+        runtime_->next_frame = 0;
+        runtime_->last_frame.reset();
+    }
+
+    const FrameNumber source_frame = input->source_frame;
+    if (runtime_->last_frame.has_value() &&
+        runtime_->last_frame->source_frame == source_frame) {
+        store_output(context, *runtime_->last_frame);
+        return;
+    }
+
+    std::optional<FrameData> decoded;
+    if (source_frame == runtime_->next_frame) {
+        auto frame = runtime_->decoder->decode_next();
+        if (frame.ok() && frame.value().has_value()) {
+            decoded = std::move(*frame.value());
+            runtime_->next_frame = source_frame + 1;
+        }
+    } else {
+        const auto seek = runtime_->decoder->seek(source_frame);
+        if (seek.ok()) {
+            auto frame = runtime_->decoder->decode_next();
+            if (frame.ok() && frame.value().has_value()) {
+                decoded = std::move(*frame.value());
+                runtime_->next_frame = source_frame + 1;
+            }
+        }
+    }
+    if (!decoded.has_value()) {
+        // Placeholder or undecodable media stays on the source node's deterministic fallback.
+        store_output(context, *input);
+        return;
+    }
+    decoded->desc = output_desc_;
+    decoded->source_frame = source_frame;
+    runtime_->last_frame = *decoded;
+    store_output(context, std::move(*decoded));
+}
+
+ContentSignature DecoderNode::content_signature() const {
+    ContentHasher hasher;
+    hasher.add_string("decoder_node");
+    hasher.add_string(media_.path);
+    hasher.add_i64(media_.stream_index);
+    hasher.add_u64(media_.file_size);
+    hasher.add_u64(media_.hash_prefix);
+    hasher.add_bool(media_.offline);
+    hash_port_desc(hasher, output_desc_);
+    return hasher.finish();
+}
+
+EncoderNode::EncoderNode(NodeId id, OutputSpec spec, std::filesystem::path output_path,
+                         VideoEncodeOptions options)
+    : NodeBase(id, 1),
+      spec_(spec),
+      output_path_(std::move(output_path)),
+      options_(std::move(options)),
+      runtime_(std::make_unique<Runtime>()) {
+    desc_ = PortDesc{spec_.media, spec_.pixel_format, spec_.resolution,
+                     Timebase{spec_.frame_rate}};
+    options_.resolution = spec_.resolution;
+    options_.frame_rate = spec_.frame_rate;
+    options_.input_format = spec_.pixel_format;
+}
+
+EncoderNode::~EncoderNode() = default;
+
+PortDesc EncoderNode::input_desc(int index) const {
+    (void)index;
+    return desc_;
+}
+
+PortDesc EncoderNode::output_desc(int index) const {
+    (void)index;
+    return desc_;
+}
+
+GpuWorkDesc EncoderNode::gpu_work() const {
+    GpuWorkDesc work;
+    work.kind = GpuWorkKind::EncodeReadback;
+    for (const ResourceSlot& slot : input_slots()) {
+        if (!slot.is_nil()) {
+            work.inputs.push_back(slot);
+        }
+    }
+    work.outputs = {ResourceSlot{id_, 0}};
+    work.params = signature_param_block(content_signature());
+    work.required_caps = kGpuCapHardwareEncode;
+    return work;
+}
+
+void EncoderNode::execute(FrameContext& context) {
+    const FrameData* input = fetch_input(context, 0);
+    if (input == nullptr) {
+        context.record_error(ErrorCategory::Frame, base::ErrorCode::kInvalidArgument,
+                             "encoder input is missing", id_);
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (context.first_frame && runtime_->encoder.has_value()) {
+        runtime_->encoder.reset();
+    }
+    if (!runtime_->encoder.has_value()) {
+        auto opened = VideoEncoder::open(output_path_, options_);
+        if (!opened.ok()) {
+            context.record_error(ErrorCategory::Frame, opened.status().code(),
+                                 opened.status().message(), id_);
+            store_output(context, *input);
+            return;
+        }
+        runtime_->encoder.emplace(std::move(opened).value());
+    }
+    const base::Status written = runtime_->encoder->write_frame(*input);
+    if (!written.ok()) {
+        context.record_error(ErrorCategory::Frame, written.code(), written.message(), id_);
+    }
+    if (context.final_frame) {
+        const base::Status finished = runtime_->encoder->finish();
+        if (!finished.ok()) {
+            context.record_error(ErrorCategory::Frame, finished.code(), finished.message(), id_);
+        }
+        runtime_->encoder.reset();
+    }
+    store_output(context, *input);
+}
+
+base::Status EncoderNode::finish() {
+    const std::lock_guard<std::mutex> lock(runtime_->mutex);
+    if (!runtime_->encoder.has_value()) {
+        return base::Status::success();
+    }
+    const base::Status status = runtime_->encoder->finish();
+    runtime_->encoder.reset();
+    return status;
+}
+
+ContentSignature EncoderNode::content_signature() const {
+    ContentHasher hasher;
+    hasher.add_string("encoder_node");
+    hasher.add_string(output_path_.generic_string());
+    hasher.add_string(options_.codec);
+    hasher.add_i64(options_.bitrate);
+    hasher.add_i64(options_.gop_size);
+    hash_port_desc(hasher, desc_);
+    return hasher.finish();
 }
 
 EffectNode::EffectNode(NodeId id, Effect effect, FrameRange clip_range, PortDesc desc,

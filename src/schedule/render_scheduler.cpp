@@ -474,6 +474,8 @@ struct RenderScheduler::Impl {
             context.timebase = request.output.frame_rate;
             context.mode = request.mode;
             context.strict_mode = request.strict_mode;
+            context.first_frame = frame == job->range.start;
+            context.final_frame = frame + 1 >= job->range.end();
             context.output_spec = request.output;
             context.sink = &sink;
             context.report = &frame_report;

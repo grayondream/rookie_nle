@@ -232,6 +232,20 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                 }
                 root = ResourceSlot{source_id, 0};
                 root_desc = source->output_desc(0);
+                if (const MediaRef* media = clip.media_source(); media != nullptr) {
+                    const NodeId decoder_id = node_id(scope, clip.id, "decoder", 0);
+                    auto decoder = std::make_shared<DecoderNode>(decoder_id, *media, root_desc);
+                    base::Status decoder_status = add_node(state, depth, decoder);
+                    if (!decoder_status.ok()) {
+                        return decoder_status;
+                    }
+                    decoder_status = state.graph->connect(root.node, root.port, decoder_id, 0);
+                    if (!decoder_status.ok()) {
+                        return decoder_status;
+                    }
+                    root = ResourceSlot{decoder_id, 0};
+                    root_desc = decoder->output_desc(0);
+                }
                 auto converted = add_convert(state, depth, scope, clip.id, root, root_desc,
                                              target_desc);
                 if (!converted.ok()) {
@@ -401,6 +415,22 @@ base::Result<std::shared_ptr<EditGraph>> GraphBuilder::build(const Timeline& tim
     if (!root.ok()) {
         return root.status();
     }
+    ResourceSlot final_root = root.value();
+    if (!options_.encode_output_path.empty()) {
+        const NodeId encoder_id = node_id(root_scope, timeline.id, "encoder", 0);
+        auto encoder_node = std::make_shared<EncoderNode>(
+            encoder_id, spec, options_.encode_output_path, options_.encode_options);
+        const base::Status encoder_status = add_node(state, 0, encoder_node);
+        if (!encoder_status.ok()) {
+            return encoder_status;
+        }
+        const base::Status connect_status =
+            graph->connect(final_root.node, final_root.port, encoder_id, 0);
+        if (!connect_status.ok()) {
+            return connect_status;
+        }
+        final_root = ResourceSlot{encoder_id, 0};
+    }
     const NodeId output_id = node_id(root_scope, timeline.id, "output", 0);
     auto output_node = std::make_shared<OutputNode>(output_id, spec);
     const base::Status add_status = add_node(state, 0, output_node);
@@ -408,7 +438,7 @@ base::Result<std::shared_ptr<EditGraph>> GraphBuilder::build(const Timeline& tim
         return add_status;
     }
     const base::Status connect_status =
-        graph->connect(root.value().node, root.value().port, output_id, 0);
+        graph->connect(final_root.node, final_root.port, output_id, 0);
     if (!connect_status.ok()) {
         return connect_status;
     }

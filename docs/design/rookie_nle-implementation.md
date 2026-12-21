@@ -8,7 +8,7 @@
 | 时间线模型 | `src/timeline/` | `Timeline` / `Track` / `Clip` / `Effect` / `Transition`、媒体引用、关键帧插值、嵌套时间线标识、音频采样换算、`FrameMapping` / `FrameMapper` |
 | 编辑事务 | `src/command/` | `EditCommand`、`EditSession` 事务/回滚/撤销重做、拆分片段 UUID 稳定、`TimelineRegistry` 版本快照发布 |
 | 编译图 | `src/graph/` | `EditGraph`、`GraphBuilder`、按区间裁剪、效果链、边界转场、多层合成、隐式 `ConvertNode`、嵌套内联展开与循环/阈值检查、`ExecutionPlan`、`PlanCompiler` 与计划缓存 |
-| 节点 | `src/graph/nodes.*` | `ClipSourceNode`、`EffectNode`、`CompositeNode`、`ConvertNode`、`OutputNode`，声明 `GpuWorkDesc` 并在 CPU 参考路径执行；`ClipSourceNode` 优先通过 FFmpeg 解码真实媒体帧 |
+| 节点 | `src/graph/nodes.*` | `ClipSourceNode`、`DecoderNode`、`EncoderNode`、`EffectNode`、`CompositeNode`、`ConvertNode`、`OutputNode`，声明 `GpuWorkDesc` 并在 CPU 参考路径执行；`DecoderNode` 持有 FFmpeg 解码会话并接在源节点后，`EncoderNode` 持有 FFmpeg 编码会话并透传帧给输出节点 |
 | Pass 级渲染图 | `src/graph/render_graph.*` | `RenderGraph` 资源/pass 声明与编译：输出与 side-effect 根裁剪、确定性拓扑排序、资源状态 barrier 推导、生命周期分析与瞬时资源内存别名、`from_plan` 从 `ExecutionPlan` 构建 |
 | 调度 | `src/schedule/` | `AudioPlaybackClock` / `SystemPlaybackClock`、`RenderScheduler` 优先级队列/去重/帧边界抢占/暂停恢复/取消、Preview 跳帧、Export 顺序执行、`RenderHandle::retarget`、会话池与帧缓存、资源准入 |
 | 媒体 | `src/media/` | 媒体指纹、相对路径与校验、关键帧索引、120 帧 seek 上限与 `SeekTooExpensive`；FFmpeg 视频 `VideoDecoder`（顺序解码 / seek / RGBA8 转换）与 `VideoEncoder`（RGBA8 输入、内置编码器与容器封装、flush/trailer） |
@@ -28,8 +28,8 @@
 ## 已知边界
 
 - `RenderGraph` 已提供 pass 级编排、barrier 推导、裁剪与资源别名规划；真实 GPU 资源创建、barrier 提交与硬件解码/编码会话仍等待 `rookie_rhi` 公开接口，细节见 `dependency-defects.md`。
-- CPU 视频编解码已由 FFmpeg 接入；`ClipSourceNode` 对可解码媒体使用真实帧，对离线、缺失或占位媒体保留确定性 CPU 合成帧 fallback，硬件解码会话与帧缓存热路径仍待接入。
-- `VideoEncoder` 默认使用 FFmpeg 内置 `mpeg4` 编码器与 MP4 封装，当前要求偶数分辨率与 RGBA8 输入；`VideoDecoder` 当前输出统一为 RGBA8，后续可扩展 NV12 零拷贝与硬件帧路径。
+- CPU 视频编解码已由 FFmpeg 接入并拆分为 `DecoderNode` / `EncoderNode` 图节点；`ClipSourceNode` 只负责源数据、资源租约与确定性 fallback，`GraphBuilder` 为媒体片段自动插入 `DecoderNode`，配置 `encode_output_path` 时在输出前插入 `EncoderNode`；硬件解码会话与帧缓存热路径仍待接入。
+- `EncoderNode` 默认使用 FFmpeg 内置 `mpeg4` 编码器与 MP4 封装，当前要求偶数分辨率与 RGBA8 输入；`DecoderNode` 当前输出统一为 RGBA8，后续可扩展 NV12 零拷贝与硬件帧路径。
 - 嵌套时间线超过内联阈值或深度限制时返回明确 `kNotSupported` 错误，尚未接入预渲染代理烘焙实现。
 - 模型效果在 `EffectNode` 中返回显式 `kNotSupported`（不静默吞掉）；需要推理库提供视频帧效果接口后再接入。
 - 预览预取窗口、2 秒 A/V 漂移校正、音频实时设备回调、硬件融合与节点融合优化仍为后续阶段。

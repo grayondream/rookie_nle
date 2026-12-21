@@ -18,6 +18,8 @@ namespace rookie::nle {
 
 enum class NodeType {
     ClipSource,
+    Decoder,
+    Encoder,
     Effect,
     Composite,
     Convert,
@@ -97,6 +99,8 @@ struct FrameContext {
     RenderMode mode{RenderMode::Preview};
     bool cancelled{false};
     bool strict_mode{false};
+    bool first_frame{false};
+    bool final_frame{false};
     OutputSpec output_spec{};
     FrameSink* sink{nullptr};
     RenderReport* report{nullptr};

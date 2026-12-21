@@ -32,6 +32,10 @@ const char* node_type_name(NodeType type) {
     switch (type) {
         case NodeType::ClipSource:
             return "clip_source";
+        case NodeType::Decoder:
+            return "decoder";
+        case NodeType::Encoder:
+            return "encoder";
         case NodeType::Effect:
             return "effect";
         case NodeType::Composite:

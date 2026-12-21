@@ -45,6 +45,6 @@ xmake install -o <prefix> rookie_nle
 
 核心链路：`EditSession` 应用命令并发布不可变 `Timeline` 快照；`PlanCompiler` 按 `(version, range, output_spec)` 裁剪编译 `ExecutionPlan`；`RenderGraph` 从计划或手动声明编译 pass 顺序、资源 barrier、pass 裁剪与瞬时资源别名；`RenderScheduler` 消费 `RenderRequest` 并经 `RenderHandle` 推进 Preview/Export。依赖 `rookie_base`、`rookie_rhi`、`rookie_infer` 均为锁定提交的 submodule。
 
-媒体编解码：`xmake` 自动引入 FFmpeg 7.1（静态链入 `rookie_nle`，公开头不暴露 FFmpeg 类型）。`VideoEncoder` 支持 RGBA8 帧写入编码容器（默认 `mpeg4` / MP4，可指定 FFmpeg 内置编码器名），`VideoDecoder` 支持顺序解码、按帧号 seek 与 RGBA8 输出；`ClipSourceNode` 会优先解码真实媒体帧，离线或不可解码的占位路径继续回退到确定性合成帧。
+媒体编解码：`xmake` 自动引入 FFmpeg 7.1（静态链入 `rookie_nle`，公开头不暴露 FFmpeg 类型）。底层 `VideoDecoder` / `VideoEncoder` 支持 RGBA8 视频解码（顺序 / seek）与编码（默认 `mpeg4` / MP4）；渲染图通过独立节点类型执行编解码：`DecoderNode`（`NodeType::Decoder`）由 `GraphBuilder` 接在 `ClipSourceNode` 后读取真实媒体帧，离线或不可解码占位路径回退到源节点的确定性合成帧；`EncoderNode`（`NodeType::Encoder`）作为输出前的编码节点，可通过 `GraphBuilderOptions::encode_output_path` 接入导出链路并透传帧给 `OutputNode`。
 
 设计说明与已知下层缺口见 `docs/design/`。

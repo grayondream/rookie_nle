@@ -1,12 +1,14 @@
 #pragma once
 
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <utility>
 
 #include "error/result.h"
 #include "graph/edit_graph.h"
+#include "media/video_codec.h"
 #include "timeline/frame_mapping.h"
 #include "timeline/timeline.h"
 
@@ -18,6 +20,8 @@ struct GraphBuilderOptions {
     std::size_t max_inline_nodes{2000};
     int max_nested_depth{4};
     std::function<const Timeline*(TimelineId)> nested_resolver{};
+    std::filesystem::path encode_output_path{};
+    VideoEncodeOptions encode_options{};
 };
 
 class GraphBuilder {

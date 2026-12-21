@@ -172,7 +172,7 @@ TEST(VideoCodecTest, RejectsInvalidEncoderConfiguration) {
     EXPECT_EQ(encoder.status().code(), base::ErrorCode::kInvalidArgument);
 }
 
-TEST(VideoCodecTest, ClipSourceNodeReadsEncodedMediaFrame) {
+TEST(VideoCodecTest, DecoderNodeReadsEncodedMediaFrame) {
     TempDir directory;
     const auto path = directory.path() / "source.mp4";
     encode_test_clip(path, 3);
@@ -190,16 +190,66 @@ TEST(VideoCodecTest, ClipSourceNodeReadsEncodedMediaFrame) {
     clip.source_range = FrameRange{0, 3};
     clip.timeline_range = FrameRange{0, 3};
 
-    ClipSourceNode node(generate_uuid_v7(), clip, FrameMapper{});
+    ClipSourceNode source(generate_uuid_v7(), clip, FrameMapper{});
+    DecoderNode decoder(generate_uuid_v7(), media, source.output_desc(0));
+    ASSERT_TRUE(decoder.bind_input(0, ResourceSlot{source.id(), 0}).ok());
+
     FrameContext context;
     context.frame = 2;
-    node.execute(context);
+    source.execute(context);
+    decoder.execute(context);
 
-    const FrameData* output = context.input(ResourceSlot{node.id(), 0});
+    const FrameData* output = context.input(ResourceSlot{decoder.id(), 0});
     ASSERT_NE(output, nullptr);
     EXPECT_FALSE(output->transparent);
+    EXPECT_EQ(output->source_frame, 2);
     EXPECT_EQ(output->desc.resolution, (Resolution{16, 16}));
     expect_color_near(pixel_at(*output, 8, 8), kFrameColors[2]);
+}
+
+TEST(VideoCodecTest, EncoderNodeWritesEncodedVideoFrames) {
+    TempDir directory;
+    const auto path = directory.path() / "node-output.mp4";
+    OutputSpec spec;
+    spec.resolution = {16, 16};
+    spec.pixel_format = PixelFormat::RGBA8Unorm;
+    spec.frame_rate = Rational{30, 1};
+
+    VideoEncodeOptions options;
+    options.codec = "mpeg4";
+    options.bitrate = 800000;
+    EncoderNode encoder(generate_uuid_v7(), spec, path, options);
+    const ResourceSlot input_slot{generate_uuid_v7(), 0};
+    ASSERT_TRUE(encoder.bind_input(0, input_slot).ok());
+    EXPECT_EQ(encoder.type(), NodeType::Encoder);
+    EXPECT_EQ(encoder.gpu_work().kind, GpuWorkKind::EncodeReadback);
+
+    for (std::size_t index = 0; index < 3; ++index) {
+        FrameContext context;
+        context.frame = static_cast<FrameNumber>(index);
+        context.first_frame = index == 0;
+        context.final_frame = index == 2;
+        context.slots.emplace(
+            input_slot,
+            make_solid_frame(spec.resolution, kFrameColors[index],
+                             static_cast<FrameNumber>(index)));
+        RenderReport report;
+        context.report = &report;
+        encoder.execute(context);
+        ASSERT_TRUE(report.errors.empty());
+        const FrameData* passthrough = context.input(ResourceSlot{encoder.id(), 0});
+        ASSERT_NE(passthrough, nullptr);
+    }
+
+    ASSERT_TRUE(std::filesystem::exists(path));
+    auto decoder = VideoDecoder::open(path);
+    ASSERT_TRUE(decoder.ok()) << decoder.status().message();
+    for (std::size_t index = 0; index < 3; ++index) {
+        auto decoded = decoder.value().decode_next();
+        ASSERT_TRUE(decoded.ok());
+        ASSERT_TRUE(decoded.value().has_value());
+        expect_color_near(pixel_at(*decoded.value(), 8, 8), kFrameColors[index]);
+    }
 }
 
 }  // namespace

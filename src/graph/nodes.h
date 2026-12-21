@@ -2,10 +2,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "graph/node.h"
+#include "media/video_codec.h"
 #include "timeline/effect.h"
 #include "timeline/frame_mapping.h"
 #include "timeline/timeline.h"
@@ -18,7 +21,6 @@ class ClipSourceNode : public NodeBase {
 public:
     ClipSourceNode(NodeId id, Clip clip, FrameMapper mapper,
                    ProxyMode proxy_mode = ProxyMode::Original);
-    ~ClipSourceNode() override;
 
     [[nodiscard]] NodeType type() const override {
         return NodeType::ClipSource;
@@ -41,15 +43,64 @@ public:
     }
 
 private:
-    struct DecoderState;
-    [[nodiscard]] bool try_decode_frame(const MediaRef& media, FrameNumber source_frame,
-                                        FrameData& data) const;
-
     Clip clip_{};
     FrameMapper mapper_{};
     ProxyMode proxy_mode_{ProxyMode::Original};
     PortDesc output_desc_{};
-    mutable std::unique_ptr<DecoderState> decoder_state_{};
+};
+
+class DecoderNode : public NodeBase {
+public:
+    DecoderNode(NodeId id, MediaRef media, PortDesc output_desc);
+    ~DecoderNode() override;
+
+    [[nodiscard]] NodeType type() const override {
+        return NodeType::Decoder;
+    }
+    [[nodiscard]] PortDesc input_desc(int index) const override;
+    [[nodiscard]] PortDesc output_desc(int index) const override;
+    [[nodiscard]] GpuWorkDesc gpu_work() const override;
+    void execute(FrameContext& context) override;
+    [[nodiscard]] ContentSignature content_signature() const override;
+
+    [[nodiscard]] const MediaRef& media() const noexcept {
+        return media_;
+    }
+
+private:
+    struct Runtime;
+    MediaRef media_{};
+    PortDesc output_desc_{};
+    std::unique_ptr<Runtime> runtime_{};
+};
+
+class EncoderNode : public NodeBase {
+public:
+    EncoderNode(NodeId id, OutputSpec spec, std::filesystem::path output_path,
+                VideoEncodeOptions options = {});
+    ~EncoderNode() override;
+
+    [[nodiscard]] NodeType type() const override {
+        return NodeType::Encoder;
+    }
+    [[nodiscard]] PortDesc input_desc(int index) const override;
+    [[nodiscard]] PortDesc output_desc(int index) const override;
+    [[nodiscard]] GpuWorkDesc gpu_work() const override;
+    void execute(FrameContext& context) override;
+    [[nodiscard]] ContentSignature content_signature() const override;
+    [[nodiscard]] base::Status finish();
+
+    [[nodiscard]] const std::filesystem::path& output_path() const noexcept {
+        return output_path_;
+    }
+
+private:
+    struct Runtime;
+    OutputSpec spec_{};
+    PortDesc desc_{};
+    std::filesystem::path output_path_{};
+    VideoEncodeOptions options_{};
+    std::unique_ptr<Runtime> runtime_{};
 };
 
 class EffectNode : public NodeBase {
