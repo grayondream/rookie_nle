@@ -16,12 +16,13 @@
 - 当前处理：`RenderGraph` 只产出抽象 pass/barrier/allocation 计划，`gpu_work_batch` 保留 pass 声明聚合，并通过公开 C ABI 查询 `CapabilitySnapshot`；调度器仍执行 CPU 参考节点；不触碰图形 API、不复制 RHI 资源管理。
 - 影响：真实 GPU 解码/编码、barrier 提交与整帧 GPU 执行需待 RHI 提供公开接口后接入。
 
-## infer：当前锁定 ABI v1，无视频帧效果接口
+## infer：C ABI v2 已接入，仍无视频帧效果接口
 
-- `rookie_infer` submodule 锁定在官方远端可用提交 `b310bca`（C ABI v1）；本地设计包含 v2 多后端但未推送到该锁定提交。
+- `rookie_infer` submodule 已更新至官方远端最新 `0bae640`（C ABI v2，含 CPU/OpenCL/CUDA/RHI compute 后端探测）；`rookie_rhi` 远端最新仍为 `621187c`。
 - `src/graph/infer_bridge.cpp` 通过公开 C ABI 调用 `rookie_infer_abi_version()` 验证链接；没有绕过 C ABI 包含推理内部实现。
-- 模型类 `EffectType::Model*` 目前返回 `kNotSupported` 错误并由调度报告，不静默跳过或输出黑帧；需要推理库公开视频帧效果调用契约后再接 `EffectNode`。
+- 模型类 `EffectType::Model*` 目前返回 `kNotSupported` 错误并由调度报告，不静默跳过或输出黑帧；C ABI v2 仍是文件/请求级推理，尚无视频帧/张量零拷贝效果契约，待推理库公开后再接 `EffectNode`。
 
 ## rhi/infer：xmake 子模块路径
 
 - `rookie_rhi` 的 xmake 使用相对 `build_tools/xmake_repo`，`rookie_infer` 使用相对 `xmake/repo`；嵌入 nle 根项目时通过根级符号链接 `build_tools`、`xmake/repo` 解析，未修改子模块。
+- 新版 `rookie_infer` 的 xmake 额外 `includes("thirdparty/rookie_rhi")`；未初始化其嵌套 submodule 时根构建会输出该路径无文件的 warning，但根项目已提前加载同一 `rookie_rhi` target，不影响构建与测试。
