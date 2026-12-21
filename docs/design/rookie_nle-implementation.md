@@ -9,6 +9,7 @@
 | 编辑事务 | `src/command/` | `EditCommand`、`EditSession` 事务/回滚/撤销重做、拆分片段 UUID 稳定、`TimelineRegistry` 版本快照发布 |
 | 编译图 | `src/graph/` | `EditGraph`、`GraphBuilder`、按区间裁剪、效果链、边界转场、多层合成、隐式 `ConvertNode`、嵌套内联展开与循环/阈值检查、`ExecutionPlan`、`PlanCompiler` 与计划缓存 |
 | 节点 | `src/graph/nodes.*` | `ClipSourceNode`、`EffectNode`、`CompositeNode`、`ConvertNode`、`OutputNode`，声明 `GpuWorkDesc` 并在 CPU 参考路径执行 |
+| Pass 级渲染图 | `src/graph/render_graph.*` | `RenderGraph` 资源/pass 声明与编译：输出与 side-effect 根裁剪、确定性拓扑排序、资源状态 barrier 推导、生命周期分析与瞬时资源内存别名、`from_plan` 从 `ExecutionPlan` 构建 |
 | 调度 | `src/schedule/` | `AudioPlaybackClock` / `SystemPlaybackClock`、`RenderScheduler` 优先级队列/去重/帧边界抢占/暂停恢复/取消、Preview 跳帧、Export 顺序执行、`RenderHandle::retarget`、会话池与帧缓存、资源准入 |
 | 媒体 | `src/media/` | 媒体指纹、相对路径与校验、关键帧索引、120 帧 seek 上限与 `SeekTooExpensive` |
 | 持久化 | `src/persist/` | 时间线确定性二进制序列化、schema 迁移链、SQLite WAL 快照/恢复点/关键帧表、备份、版本拒绝 |
@@ -18,13 +19,13 @@
 ## 依赖集成
 
 - `thirdparty/rookie_base`：submodule `9e8c517`，复用 `Status` / `Result` / 日志与文件工具，不复制基础设施。
-- `thirdparty/rookie_rhi`：submodule `621187c`，`src/graph/rhi_bridge.*` 通过公开 C ABI 查询一次能力快照；`GpuWorkDesc` 为 nle 向 RHI 声明 GPU 工作的契约。
+- `thirdparty/rookie_rhi`：submodule `621187c`，`src/graph/rhi_bridge.*` 通过公开 C ABI 查询一次能力快照；`GpuWorkDesc` 为 nle 向 RHI 声明 GPU 工作的契约；pass 级 `RenderGraph` 编译与调度归 nle，不包含 RHI 内部类型。
 - `thirdparty/rookie_infer`：submodule `b310bca`，`src/graph/infer_bridge.*` 通过公开 C ABI 校验推理库 ABI；仅 `graph` 模块包含下层公开头。
 - 根 `xmake.lua` 只加载一份 `rookie_base` target，`rookie_rhi` 复用同一份 base；`rookie_infer` 目标默认不参与无关构建，仅作为 `rookie_nle` 依赖按需构建。
 
 ## 已知边界
 
-- 真实硬件解码/编码、GPU RenderGraph pass/barrier/资源别名由 `rookie_rhi` 提供；当前 RHI submodule 尚无相应 API，细节见 `dependency-defects.md`。
+- `RenderGraph` 已提供 pass 级编排、barrier 推导、裁剪与资源别名规划；真实 GPU 资源创建、barrier 提交与硬件解码/编码会话仍等待 `rookie_rhi` 公开接口，细节见 `dependency-defects.md`。
 - `ClipSourceNode` 在无解码器会话时提供确定性 CPU 合成帧，用于编辑、调度、导出链路与确定性测试；真实媒体接入点与会话租约管理已预留。
 - 嵌套时间线超过内联阈值或深度限制时返回明确 `kNotSupported` 错误，尚未接入预渲染代理烘焙实现。
 - 模型效果在 `EffectNode` 中返回显式 `kNotSupported`（不静默吞掉）；需要推理库提供视频帧效果接口后再接入。

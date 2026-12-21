@@ -25,6 +25,6 @@ xmake build rookie_nle
 #include "nle/nle.h"
 ```
 
-核心链路：`EditSession` 应用命令并发布不可变 `Timeline` 快照；`PlanCompiler` 按 `(version, range, output_spec)` 裁剪编译 `ExecutionPlan`；`RenderScheduler` 消费 `RenderRequest` 并经 `RenderHandle` 推进 Preview/Export。依赖 `rookie_base`、`rookie_rhi`、`rookie_infer` 均为锁定提交的 submodule。
+核心链路：`EditSession` 应用命令并发布不可变 `Timeline` 快照；`PlanCompiler` 按 `(version, range, output_spec)` 裁剪编译 `ExecutionPlan`；`RenderGraph` 从计划或手动声明编译 pass 顺序、资源 barrier、pass 裁剪与瞬时资源别名；`RenderScheduler` 消费 `RenderRequest` 并经 `RenderHandle` 推进 Preview/Export。依赖 `rookie_base`、`rookie_rhi`、`rookie_infer` 均为锁定提交的 submodule。
 
 设计说明与已知下层缺口见 `docs/design/`。

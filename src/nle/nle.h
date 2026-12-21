@@ -16,6 +16,7 @@
 #include "graph/nodes.h"
 #include "graph/plan.h"
 #include "graph/plan_compiler.h"
+#include "graph/render_graph.h"
 #include "graph/resource_lease.h"
 #include "graph/rhi_bridge.h"
 #include "media/keyframe_index.h"

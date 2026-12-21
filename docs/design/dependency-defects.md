@@ -9,12 +9,12 @@
 - 临时落位：`src/core/uuid.cpp` 在 Linux 使用 `libuuid` 的 `uuid_generate_time_v7`，并以互斥锁保护生成入口；非 Linux 分支保留平台占位。
 - 建议：base 增加跨平台 UUID 生成与字符串转换，nle 改为只调用 base。
 
-## rhi：缺少 RenderGraph 与编解码会话句柄
+## rhi：缺少 GPU pass 提交绑定与编解码会话句柄
 
-- 设计把 pass 级 `RenderGraph`（barrier 推导、资源别名、pass 裁剪）与硬件解码/编码会话句柄归 `rookie_rhi`。
-- 当前 RHI submodule（`621187c`）提供设备/资源/命令/同步/HLSL compute 管线 C ABI，但没有 RenderGraph 构建器、解码会话或编码会话 API。
-- 当前处理：`rookie_nle` 只声明 `GpuWorkDesc`、`gpu_work_batch` 聚合 pass 声明，并通过公开 C ABI 查询 `CapabilitySnapshot`；不触碰图形 API、不复制 RHI 资源管理。
-- 影响：真实 GPU 解码/编码、跨节点 GPU 资源别名与整帧 RenderGraph 编译需待 RHI 提供接口后接入。
+- 按根 `../Agents.md`，渲染图与调度归 `rookie_nle`；`src/graph/render_graph.*` 已实现 pass 依赖、barrier 状态推导、pass 裁剪、资源生命周期与瞬时资源别名规划。
+- 当前 RHI submodule（`621187c`）提供设备/资源/命令/同步/HLSL compute 管线 C ABI，但没有解码会话/编码会话句柄，也没有把 `GpuWorkDesc`/pass 映射到具体 shader/pipeline 的通用执行绑定。
+- 当前处理：`RenderGraph` 只产出抽象 pass/barrier/allocation 计划，`gpu_work_batch` 保留 pass 声明聚合，并通过公开 C ABI 查询 `CapabilitySnapshot`；调度器仍执行 CPU 参考节点；不触碰图形 API、不复制 RHI 资源管理。
+- 影响：真实 GPU 解码/编码、barrier 提交与整帧 GPU 执行需待 RHI 提供公开接口后接入。
 
 ## infer：当前锁定 ABI v1，无视频帧效果接口
 
