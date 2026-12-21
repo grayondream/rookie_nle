@@ -26,3 +26,4 @@
 
 - `rookie_rhi` 的 xmake 使用相对 `build_tools/xmake_repo`，`rookie_infer` 使用相对 `xmake/repo`；嵌入 nle 根项目时通过根级符号链接 `build_tools`、`xmake/repo` 解析，未修改子模块。
 - 新版 `rookie_infer` 的 xmake 额外 `includes("thirdparty/rookie_rhi")`；未初始化其嵌套 submodule 时根构建会输出该路径无文件的 warning，但根项目已提前加载同一 `rookie_rhi` target，不影响构建与测试。
+- 子模块 xmake 会无条件定义其 test/app/UI 目标；根项目通过重新进入目标作用域将这些目标设为默认不构建，并关闭 infer 的 `with_libtorch` / `with_ui`（仅其测试与 UI 使用），避免三方测试和 LibTorch/UI 重依赖进入 `rookie_nle` 默认构建；未修改子模块源码。

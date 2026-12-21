@@ -22,6 +22,7 @@
 - `thirdparty/rookie_rhi`：submodule `621187c`（远端最新），`src/graph/rhi_bridge.*` 通过公开 C ABI 查询一次能力快照；`GpuWorkDesc` 为 nle 向 RHI 声明 GPU 工作的契约；pass 级 `RenderGraph` 编译与调度归 nle，不包含 RHI 内部类型。
 - `thirdparty/rookie_infer`：submodule `0bae640`（远端最新），`src/graph/infer_bridge.*` 通过公开 C ABI v2 校验推理库 ABI；仅 `graph` 模块包含下层公开头。
 - 根 `xmake.lua` 只加载一份 `rookie_base` target，`rookie_rhi` 复用同一份 base；`rookie_infer` 目标默认不参与无关构建，仅作为 `rookie_nle` 依赖按需构建。
+- 根 `xmake.lua` 通过目标作用域将三方 `*_tests` / fuzz / app / UI 目标设为 `set_default(false)`，并关闭 infer 的 `with_libtorch` / `with_ui`（根项目不运行三方测试与 UI），默认构建只包含 `rookie_nle`、其依赖库及根项目 `rookie_nle_tests`；未修改任何 submodule 源码。
 
 ## 已知边界
 

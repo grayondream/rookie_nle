@@ -17,6 +17,8 @@ xmake run rookie_nle_tests
 xmake build rookie_nle
 ```
 
+根项目默认只构建 `rookie_nle` 及其依赖库；`rookie_base` / `rookie_rhi` / `rookie_infer` 的 test/app 目标默认关闭，infer 的 LibTorch 与 UI 选项在根项目关闭，避免无关三方测试与重依赖进入当前构建。三方测试请在对应 submodule 内独立运行。
+
 ## 公开接口
 
 统一入口为 `src/nle/nle.h`（include root 为 `src/`）：
