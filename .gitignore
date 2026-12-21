@@ -1,0 +1,17 @@
+# 构建产物与本地缓存
+build/
+.xmake/
+compile_commands.json
+.cache/
+.worktrees/
+.superpowers/
+*.partial
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+
+# 本地 agent 文档（不入库）
+Agents.md
+todo.md
+progress.md

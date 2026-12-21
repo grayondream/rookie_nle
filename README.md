@@ -1,0 +1,30 @@
+# rookie_nle
+
+RookieCut 的非线性编辑模型、图编译与帧调度层。
+
+## 构建与测试
+
+```bash
+git submodule update --init --recursive
+xmake f -m debug -y
+xmake build rookie_nle_tests
+xmake run rookie_nle_tests
+```
+
+仅构建库：
+
+```bash
+xmake build rookie_nle
+```
+
+## 公开接口
+
+统一入口为 `src/nle/nle.h`（include root 为 `src/`）：
+
+```cpp
+#include "nle/nle.h"
+```
+
+核心链路：`EditSession` 应用命令并发布不可变 `Timeline` 快照；`PlanCompiler` 按 `(version, range, output_spec)` 裁剪编译 `ExecutionPlan`；`RenderScheduler` 消费 `RenderRequest` 并经 `RenderHandle` 推进 Preview/Export。依赖 `rookie_base`、`rookie_rhi`、`rookie_infer` 均为锁定提交的 submodule。
+
+设计说明与已知下层缺口见 `docs/design/`。

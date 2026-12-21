@@ -1,0 +1,9 @@
+[submodule "thirdparty/rookie_base"]
+	path = thirdparty/rookie_base
+	url = git@github.com:grayondream/rookie_base.git
+[submodule "thirdparty/rookie_rhi"]
+	path = thirdparty/rookie_rhi
+	url = git@github.com:grayondream/rookie_rhi.git
+[submodule "thirdparty/rookie_infer"]
+	path = thirdparty/rookie_infer
+	url = git@github.com:grayondream/rookie_infer.git
