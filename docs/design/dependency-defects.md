@@ -13,8 +13,8 @@
 
 - 按根 `../Agents.md`，渲染图与调度归 `rookie_nle`；`src/graph/render_graph.*` 已实现 pass 依赖、barrier 状态推导、pass 裁剪、资源生命周期与瞬时资源别名规划。
 - 当前 RHI submodule（`621187c`）提供设备/资源/命令/同步/HLSL compute 管线 C ABI，但没有解码会话/编码会话句柄，也没有把 `GpuWorkDesc`/pass 映射到具体 shader/pipeline 的通用执行绑定。
-- 当前处理：`RenderGraph` 只产出抽象 pass/barrier/allocation 计划，`gpu_work_batch` 保留 pass 声明聚合，并通过公开 C ABI 查询 `CapabilitySnapshot`；调度器仍执行 CPU 参考节点；不触碰图形 API、不复制 RHI 资源管理。
-- 影响：真实 GPU 解码/编码、barrier 提交与整帧 GPU 执行需待 RHI 提供公开接口后接入。
+- 当前处理：`RenderGraph` 只产出抽象 pass/barrier/allocation 计划，`gpu_work_batch` 保留 pass 声明聚合，并通过公开 C ABI 查询 `CapabilitySnapshot`；调度器仍执行 CPU 参考节点；CPU 视频解码/编码已通过 FFmpeg 接入（`VideoDecoder` / `VideoEncoder`，并用于 `ClipSourceNode` 的真实媒体帧读取）；不触碰图形 API、不复制 RHI 资源管理。
+- 影响：真实 GPU 硬件解码/编码、barrier 提交与整帧 GPU 执行需待 RHI 提供公开接口后接入；当前媒体路径为 CPU FFmpeg 参考实现。
 
 ## infer：C ABI v2 已接入，仍无视频帧效果接口
 

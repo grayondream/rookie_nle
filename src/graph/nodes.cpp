@@ -4,6 +4,12 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
+
+#include "media/video_decoder.h"
 
 namespace rookie::nle {
 namespace {
@@ -196,6 +202,19 @@ bool is_model_effect(EffectType type) {
 
 }  // namespace
 
+struct ClipSourceNode::DecoderState {
+    std::mutex mutex{};
+    std::string path{};
+    int stream_index{0};
+    Resolution resolution{};
+    std::optional<VideoDecoder> decoder{};
+    std::optional<FrameData> last_frame{};
+    FrameNumber next_frame{0};
+    bool unavailable{false};
+};
+
+ClipSourceNode::~ClipSourceNode() = default;
+
 std::size_t frame_byte_size(const PortDesc& desc) noexcept {
     if (!desc.resolution.valid()) {
         return 0;
@@ -254,6 +273,76 @@ GpuWorkDesc ClipSourceNode::gpu_work() const {
     return work;
 }
 
+bool ClipSourceNode::try_decode_frame(const MediaRef& media, FrameNumber source_frame,
+                                      FrameData& data) const {
+    if (media.offline || output_desc_.format != PixelFormat::RGBA8Unorm ||
+        !output_desc_.resolution.valid()) {
+        return false;
+    }
+    if (decoder_state_ == nullptr) {
+        decoder_state_ = std::make_unique<DecoderState>();
+    }
+    DecoderState& state = *decoder_state_;
+    const std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.unavailable) {
+        return false;
+    }
+    if (!state.decoder.has_value() || state.path != media.path ||
+        state.stream_index != media.stream_index ||
+        state.resolution != output_desc_.resolution) {
+        state.decoder.reset();
+        state.last_frame.reset();
+        state.path = media.path;
+        state.stream_index = media.stream_index;
+        state.resolution = output_desc_.resolution;
+        state.next_frame = 0;
+        state.unavailable = false;
+        VideoDecodeOptions options;
+        options.stream_index = media.stream_index;
+        options.target_resolution = output_desc_.resolution;
+        options.target_format = PixelFormat::RGBA8Unorm;
+        auto opened = VideoDecoder::open(media.path, options);
+        if (!opened.ok()) {
+            state.unavailable = true;
+            return false;
+        }
+        state.decoder.emplace(std::move(opened).value());
+    }
+    if (state.last_frame.has_value() && state.last_frame->source_frame == source_frame) {
+        data = *state.last_frame;
+        return true;
+    }
+
+    std::optional<FrameData> decoded;
+    if (source_frame == state.next_frame) {
+        auto frame = state.decoder->decode_next();
+        if (!frame.ok() || !frame.value().has_value()) {
+            return false;
+        }
+        decoded = std::move(*frame.value());
+        state.next_frame = source_frame + 1;
+    } else {
+        const auto seek = state.decoder->seek(source_frame);
+        if (!seek.ok()) {
+            return false;
+        }
+        auto frame = state.decoder->decode_next();
+        if (!frame.ok() || !frame.value().has_value()) {
+            return false;
+        }
+        decoded = std::move(*frame.value());
+        state.next_frame = source_frame + 1;
+    }
+    if (!decoded.has_value()) {
+        return false;
+    }
+    decoded->desc = output_desc_;
+    decoded->source_frame = source_frame;
+    state.last_frame = *decoded;
+    data = std::move(*decoded);
+    return true;
+}
+
 void ClipSourceNode::execute(FrameContext& context) {
     const MediaRef* media = clip_.media_source();
     if (media == nullptr) {
@@ -264,13 +353,19 @@ void ClipSourceNode::execute(FrameContext& context) {
     FrameData data;
     data.desc = output_desc_;
     data.source_frame = clamp_frame(mapper_.map(context.frame), clip_.source_range);
-    data.bytes.assign(frame_byte_size(output_desc_), 0);
     if (media->offline || clip_.flags.offline) {
+        data.bytes.assign(frame_byte_size(output_desc_), 0);
         data.transparent = true;
         data.content_signature = hash_string("offline:" + media->path);
         store_output(context, std::move(data));
         return;
     }
+    FrameData decoded;
+    if (try_decode_frame(*media, data.source_frame, decoded)) {
+        store_output(context, std::move(decoded));
+        return;
+    }
+    data.bytes.assign(frame_byte_size(output_desc_), 0);
 
     const ContentHasher seed_hasher = [&]() {
         ContentHasher hasher;

@@ -9,6 +9,16 @@ add_repositories("rookie-repo xmake/repo")
 add_requires("spdlog v1.17.0", {configs = {header_only = true}})
 add_requires("magic_enum v0.10.0")
 add_requires("gtest v1.17.0")
+add_requires("ffmpeg 7.1", {
+    configs = {
+        shared = false,
+        gpl = false,
+        ffmpeg = false,
+        ffprobe = false,
+        ffplay = false,
+        libdrm = false,
+    },
+})
 
 local rookie_base_dir = path.join(os.projectdir(), "thirdparty/rookie_base")
 set_config("rookie_base_mode", "submodule")
@@ -50,7 +60,7 @@ target("rookie_nle")
         add_defines("ROOKIE_NLE_WITH_INFER=1", {public = true})
     end
     add_includedirs("src", {public = true})
-    add_packages("spdlog", "magic_enum")
+    add_packages("spdlog", "magic_enum", "ffmpeg")
     add_cxflags("-fPIC")
     add_files("src/**.cpp")
     -- Install modular public headers under a single rookie_nle include namespace.

@@ -18,6 +18,7 @@ class ClipSourceNode : public NodeBase {
 public:
     ClipSourceNode(NodeId id, Clip clip, FrameMapper mapper,
                    ProxyMode proxy_mode = ProxyMode::Original);
+    ~ClipSourceNode() override;
 
     [[nodiscard]] NodeType type() const override {
         return NodeType::ClipSource;
@@ -40,10 +41,15 @@ public:
     }
 
 private:
+    struct DecoderState;
+    [[nodiscard]] bool try_decode_frame(const MediaRef& media, FrameNumber source_frame,
+                                        FrameData& data) const;
+
     Clip clip_{};
     FrameMapper mapper_{};
     ProxyMode proxy_mode_{ProxyMode::Original};
     PortDesc output_desc_{};
+    mutable std::unique_ptr<DecoderState> decoder_state_{};
 };
 
 class EffectNode : public NodeBase {
