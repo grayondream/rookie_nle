@@ -43,7 +43,7 @@ if has_config("with_fuzztest") then
 end
 
 target("rookie_nle")
-    set_kind("static")
+    set_kind("shared")
     add_deps("rookie_base", "rookie_rhi")
     if has_config("with_opencv") then
         add_deps("rookie_infer")
@@ -53,26 +53,49 @@ target("rookie_nle")
     add_packages("spdlog", "magic_enum")
     add_cxflags("-fPIC")
     add_files("src/**.cpp")
-    -- Install a single self-contained public header; module headers stay internal.
-    add_headerfiles("src/nle/nle.h", {rootdir = "src"})
+    -- Install modular public headers under a single rookie_nle include namespace.
+    add_headerfiles(
+        "src/nle/nle.h",
+        {rootdir = "src/nle", prefixdir = "rookie_nle"})
+    add_headerfiles(
+        "src/core/*.h",
+        "src/timeline/*.h",
+        "src/command/*.h",
+        "src/graph/*.h",
+        "src/schedule/*.h",
+        "src/media/*.h",
+        "src/cache/*.h",
+        "src/persist/migration.h",
+        "src/persist/timeline_serializer.h",
+        "src/persist/sqlite_store.h",
+        "src/persist/timeline_store.h",
+        {rootdir = "src", prefixdir = "rookie_nle"})
     set_prefixdir("/", {includedir = "include", libdir = "libs"})
     after_install(function (target)
-        local output = path.join(target:includedir(), "nle", "nle.h")
-        os.mkdir(path.directory(output))
         os.execv(os.programfile(), {
             "lua",
             "-q",
-            path.join(os.projectdir(), "tools", "amalgamate_header.lua"),
+            path.join(os.projectdir(), "tools", "namespace_headers.lua"),
         }, {
-            curdir = path.directory(output),
+            curdir = os.projectdir(),
             envs = {
-                ROOKIE_NLE_AMALGAMATE_SRC = path.join(os.projectdir(), "src"),
-                ROOKIE_NLE_AMALGAMATE_ENTRY = "nle/nle.h",
-                ROOKIE_NLE_AMALGAMATE_OUT = output,
+                ROOKIE_NLE_HEADER_SRC = path.join(os.projectdir(), "src"),
+                ROOKIE_NLE_INCLUDE_ROOT = target:includedir(),
             },
         })
+        local srcdir = path.directory(target:targetfile())
+        local dstdir = target:libdir()
+        os.mkdir(dstdir)
+        if is_plat("linux") then
+            os.cp(path.join(srcdir, "libdxcompiler.so*"), dstdir)
+            os.cp(path.join(srcdir, "libdxil.so*"), dstdir)
+        elseif is_plat("windows") then
+            os.cp(path.join(srcdir, "dxcompiler.dll"), dstdir)
+            os.cp(path.join(srcdir, "dxil.dll"), dstdir)
+        end
     end)
     if is_plat("linux") then
+        add_rpathdirs("$ORIGIN")
         add_syslinks("uuid", "dl", "pthread")
     end
 

@@ -14,7 +14,7 @@
 | 媒体 | `src/media/` | 媒体指纹、相对路径与校验、关键帧索引、120 帧 seek 上限与 `SeekTooExpensive` |
 | 持久化 | `src/persist/` | 时间线确定性二进制序列化、schema 迁移链、SQLite WAL 快照/恢复点/关键帧表、备份、版本拒绝 |
 | 缓存 | `src/cache/` | `NodeCache` 按 `ContentSignature + frame` LRU 缓存 |
-| 公开入口 | `src/nle/nle.h` | 仓库内聚合公开头；`xmake install` 时通过 `tools/amalgamate_header.lua` 聚合为单文件 `include/nle/nle.h`，不安装内部模块头 |
+| 公开入口 | `src/nle/nle.h` | 仓库内聚合公开头；`xmake install` 将模块化公开头安装到 `include/rookie_nle/`，经 `tools/namespace_headers.lua` 改写为 `rookie_nle/...` 引用，产出动态库 `libs/librookie_nle.so` |
 
 ## 依赖集成
 
