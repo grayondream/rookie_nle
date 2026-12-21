@@ -8,7 +8,7 @@
 | 时间线模型 | `src/timeline/` | `Timeline` / `Track` / `Clip` / `Effect` / `Transition`、媒体引用、关键帧插值、嵌套时间线标识、音频采样换算、`FrameMapping` / `FrameMapper` |
 | 编辑事务 | `src/command/` | `EditCommand`、`EditSession` 事务/回滚/撤销重做、拆分片段 UUID 稳定、`TimelineRegistry` 版本快照发布 |
 | 编译图 | `src/graph/` | `EditGraph`、`GraphBuilder`、按区间裁剪、效果链、边界转场、多层合成、隐式 `ConvertNode`、嵌套内联展开与循环/阈值检查、`ExecutionPlan`、`PlanCompiler` 与计划缓存 |
-| 节点 | `src/graph/nodes.*` | `ClipSourceNode`、`DecoderNode`、`EncoderNode`、`EffectNode`、`CompositeNode`、`ConvertNode`、`OutputNode`，声明 `GpuWorkDesc` 并在 CPU 参考路径执行；`DecoderNode` 持有 FFmpeg 解码会话并接在源节点后，`EncoderNode` 持有 FFmpeg 编码会话并透传帧给输出节点 |
+| 节点 | `src/graph/*_node.*`、`src/graph/node_utils.*`（`nodes.h` 为聚合入口） | `ClipSourceNode`、`DecoderNode`、`EncoderNode`、`EffectNode`、`CompositeNode`、`ConvertNode`、`OutputNode` 各自独立头/源文件，声明 `GpuWorkDesc` 并在 CPU 参考路径执行；`DecoderNode` 持有 FFmpeg 解码会话并接在源节点后，`EncoderNode` 持有 FFmpeg 编码会话并透传帧给输出节点 |
 | Pass 级渲染图 | `src/graph/render_graph.*` | `RenderGraph` 资源/pass 声明与编译：输出与 side-effect 根裁剪、确定性拓扑排序、资源状态 barrier 推导、生命周期分析与瞬时资源内存别名、`from_plan` 从 `ExecutionPlan` 构建 |
 | 调度 | `src/schedule/` | `AudioPlaybackClock` / `SystemPlaybackClock`、`RenderScheduler` 优先级队列/去重/帧边界抢占/暂停恢复/取消、Preview 跳帧、Export 顺序执行、`RenderHandle::retarget`、会话池与帧缓存、资源准入 |
 | 媒体 | `src/media/` | 媒体指纹、相对路径与校验、关键帧索引、120 帧 seek 上限与 `SeekTooExpensive`；FFmpeg 视频 `VideoDecoder`（顺序解码 / seek / RGBA8 转换）与 `VideoEncoder`（RGBA8 输入、内置编码器与容器封装、flush/trailer） |
