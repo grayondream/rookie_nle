@@ -19,9 +19,17 @@ xmake build rookie_nle
 
 根项目默认只构建 `rookie_nle` 及其依赖库；`rookie_base` / `rookie_rhi` / `rookie_infer` 的 test/app 目标默认关闭，infer 的 LibTorch 与 UI 选项在根项目关闭，避免无关三方测试与重依赖进入当前构建。三方测试请在对应 submodule 内独立运行。
 
+安装到指定前缀：
+
+```bash
+xmake install -o <prefix> rookie_nle
+```
+
+安装产物只包含单一公开头 `include/nle/nle.h` 与 `libs/librookie_nle.a`；内部模块头文件不安装，`nle.h` 在安装时由 `src/nle/nle.h` 及其依赖聚合生成。
+
 ## 公开接口
 
-统一入口为 `src/nle/nle.h`（include root 为 `src/`）：
+统一入口为 `src/nle/nle.h`（仓库内 include root 为 `src/`；安装后 include root 为 `<prefix>/include`）：
 
 ```cpp
 #include "nle/nle.h"

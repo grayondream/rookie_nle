@@ -53,21 +53,25 @@ target("rookie_nle")
     add_packages("spdlog", "magic_enum")
     add_cxflags("-fPIC")
     add_files("src/**.cpp")
-    add_headerfiles(
-        "src/nle/*.h",
-        "src/core/*.h",
-        "src/timeline/*.h",
-        "src/command/*.h",
-        "src/graph/*.h",
-        "src/schedule/*.h",
-        "src/media/*.h",
-        "src/cache/*.h",
-        "src/persist/migration.h",
-        "src/persist/timeline_serializer.h",
-        "src/persist/sqlite_store.h",
-        "src/persist/timeline_store.h",
-        {rootdir = "src"})
+    -- Install a single self-contained public header; module headers stay internal.
+    add_headerfiles("src/nle/nle.h", {rootdir = "src"})
     set_prefixdir("/", {includedir = "include", libdir = "libs"})
+    after_install(function (target)
+        local output = path.join(target:includedir(), "nle", "nle.h")
+        os.mkdir(path.directory(output))
+        os.execv(os.programfile(), {
+            "lua",
+            "-q",
+            path.join(os.projectdir(), "tools", "amalgamate_header.lua"),
+        }, {
+            curdir = path.directory(output),
+            envs = {
+                ROOKIE_NLE_AMALGAMATE_SRC = path.join(os.projectdir(), "src"),
+                ROOKIE_NLE_AMALGAMATE_ENTRY = "nle/nle.h",
+                ROOKIE_NLE_AMALGAMATE_OUT = output,
+            },
+        })
+    end)
     if is_plat("linux") then
         add_syslinks("uuid", "dl", "pthread")
     end
