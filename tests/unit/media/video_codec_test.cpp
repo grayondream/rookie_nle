@@ -3,10 +3,14 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "graph/nodes.h"
+#include "media/video_codec_backend.h"
 #include "media/video_decoder.h"
 #include "media/video_encoder.h"
 
@@ -96,6 +100,147 @@ void encode_test_clip(const std::filesystem::path& path, std::size_t frame_count
     ASSERT_TRUE(finish.ok()) << finish.message();
 }
 
+struct FakeDecoderState {
+    int open_calls{0};
+    int decode_calls{0};
+    int seek_calls{0};
+    int close_calls{0};
+    bool open{false};
+    std::filesystem::path opened_path{};
+    VideoDecodeOptions opened_options{};
+    VideoStreamInfo info{};
+    FrameNumber seek_target{-1};
+};
+
+class FakeVideoDecoderBackend final : public VideoDecoderBackend {
+public:
+    explicit FakeVideoDecoderBackend(std::shared_ptr<FakeDecoderState> state)
+        : state_(std::move(state)) {}
+
+    base::Status open(const std::filesystem::path& path,
+                      const VideoDecodeOptions& options) override {
+        ++state_->open_calls;
+        state_->opened_path = path;
+        state_->opened_options = options;
+        state_->open = true;
+        state_->info.stream_index = 2;
+        state_->info.codec_name = "fake-vt";
+        state_->info.resolution = {16, 16};
+        state_->info.frame_rate = Rational{30, 1};
+        return base::Status::success();
+    }
+
+    [[nodiscard]] bool is_open() const noexcept override {
+        return state_->open;
+    }
+
+    [[nodiscard]] const VideoStreamInfo& info() const noexcept override {
+        return state_->info;
+    }
+
+    [[nodiscard]] base::Result<std::optional<FrameData>> decode_next() override {
+        ++state_->decode_calls;
+        if (state_->decode_calls != 1) {
+            return std::optional<FrameData>{};
+        }
+        FrameData frame;
+        frame.desc = PortDesc{MediaType::Video, PixelFormat::RGBA8Unorm, {16, 16},
+                              Timebase{Rational{30, 1}}};
+        frame.bytes.assign(16 * 16 * 4, 9);
+        frame.source_frame = 7;
+        return std::optional<FrameData>{std::move(frame)};
+    }
+
+    base::Status seek(FrameNumber frame) override {
+        ++state_->seek_calls;
+        state_->seek_target = frame;
+        return base::Status::success();
+    }
+
+    void close() noexcept override {
+        ++state_->close_calls;
+        state_->open = false;
+    }
+
+    [[nodiscard]] VideoCodecBackendKind kind() const noexcept override {
+        return VideoCodecBackendKind::VideoToolbox;
+    }
+
+private:
+    std::shared_ptr<FakeDecoderState> state_;
+};
+
+struct FakeEncoderState {
+    int open_calls{0};
+    int write_calls{0};
+    int finish_calls{0};
+    int close_calls{0};
+    bool open{false};
+    bool finished{false};
+    std::filesystem::path opened_path{};
+    VideoEncodeOptions opened_options{};
+    FrameNumber last_source_frame{-1};
+};
+
+class FakeVideoEncoderBackend final : public VideoEncoderBackend {
+public:
+    explicit FakeVideoEncoderBackend(std::shared_ptr<FakeEncoderState> state)
+        : state_(std::move(state)) {}
+
+    base::Status open(const std::filesystem::path& path,
+                      const VideoEncodeOptions& options) override {
+        ++state_->open_calls;
+        state_->opened_path = path;
+        state_->opened_options = options;
+        state_->open = true;
+        state_->finished = false;
+        return base::Status::success();
+    }
+
+    [[nodiscard]] bool is_open() const noexcept override {
+        return state_->open;
+    }
+
+    base::Status write_frame(const FrameData& frame) override {
+        ++state_->write_calls;
+        state_->last_source_frame = frame.source_frame;
+        return base::Status::success();
+    }
+
+    base::Status finish() override {
+        ++state_->finish_calls;
+        state_->finished = true;
+        state_->open = false;
+        return base::Status::success();
+    }
+
+    void close() noexcept override {
+        ++state_->close_calls;
+        state_->open = false;
+    }
+
+    [[nodiscard]] VideoCodecBackendKind kind() const noexcept override {
+        return VideoCodecBackendKind::VideoToolbox;
+    }
+
+private:
+    std::shared_ptr<FakeEncoderState> state_;
+};
+
+class ScopedVideoToolboxRegistration {
+public:
+    ScopedVideoToolboxRegistration() {
+        unregister_video_decoder_backend(VideoCodecBackendKind::VideoToolbox);
+        unregister_video_encoder_backend(VideoCodecBackendKind::VideoToolbox);
+    }
+    ~ScopedVideoToolboxRegistration() {
+        unregister_video_decoder_backend(VideoCodecBackendKind::VideoToolbox);
+        unregister_video_encoder_backend(VideoCodecBackendKind::VideoToolbox);
+    }
+    ScopedVideoToolboxRegistration(const ScopedVideoToolboxRegistration&) = delete;
+    ScopedVideoToolboxRegistration& operator=(const ScopedVideoToolboxRegistration&) = delete;
+};
+
 TEST(VideoCodecTest, EncodesAndDecodesVideoFrames) {
     TempDir directory;
     const auto path = directory.path() / "roundtrip.mp4";
@@ -107,6 +252,7 @@ TEST(VideoCodecTest, EncodesAndDecodesVideoFrames) {
     auto decoder = VideoDecoder::open(path);
     ASSERT_TRUE(decoder.ok()) << decoder.status().message();
     EXPECT_TRUE(decoder.value().is_open());
+    EXPECT_EQ(decoder.value().backend_kind(), VideoCodecBackendKind::FFmpeg);
     EXPECT_EQ(decoder.value().info().resolution, (Resolution{16, 16}));
     EXPECT_EQ(decoder.value().info().frame_rate, (Rational{30, 1}));
     EXPECT_FALSE(decoder.value().info().codec_name.empty());
@@ -250,6 +396,123 @@ TEST(VideoCodecTest, EncoderNodeWritesEncodedVideoFrames) {
         ASSERT_TRUE(decoded.value().has_value());
         expect_color_near(pixel_at(*decoded.value(), 8, 8), kFrameColors[index]);
     }
+}
+
+TEST(VideoCodecTest, DispatchesDecoderToRegisteredBackend) {
+    ScopedVideoToolboxRegistration registration_guard;
+    auto state = std::make_shared<FakeDecoderState>();
+    const auto registered = register_video_decoder_backend(
+        VideoCodecBackendKind::VideoToolbox,
+        [state]() -> std::unique_ptr<VideoDecoderBackend> {
+            return std::make_unique<FakeVideoDecoderBackend>(state);
+        });
+    ASSERT_TRUE(registered.ok()) << registered.message();
+
+    VideoDecodeOptions options;
+    options.backend = VideoCodecBackendKind::VideoToolbox;
+    const std::filesystem::path virtual_path = "/virtual/videotoolbox-input.mov";
+    auto decoder = VideoDecoder::open(virtual_path, options);
+    ASSERT_TRUE(decoder.ok()) << decoder.status().message();
+    EXPECT_TRUE(decoder.value().is_open());
+    EXPECT_EQ(decoder.value().backend_kind(), VideoCodecBackendKind::VideoToolbox);
+    EXPECT_EQ(state->open_calls, 1);
+    EXPECT_EQ(state->opened_path, virtual_path);
+    EXPECT_EQ(state->opened_options.backend, VideoCodecBackendKind::VideoToolbox);
+    EXPECT_EQ(decoder.value().info().codec_name, "fake-vt");
+    EXPECT_EQ(decoder.value().info().resolution, (Resolution{16, 16}));
+
+    auto first = decoder.value().decode_next();
+    ASSERT_TRUE(first.ok());
+    ASSERT_TRUE(first.value().has_value());
+    EXPECT_EQ(first.value()->source_frame, 7);
+    auto eof = decoder.value().decode_next();
+    ASSERT_TRUE(eof.ok());
+    EXPECT_FALSE(eof.value().has_value());
+    EXPECT_EQ(state->decode_calls, 2);
+
+    const auto seek = decoder.value().seek(3);
+    ASSERT_TRUE(seek.ok());
+    EXPECT_EQ(state->seek_calls, 1);
+    EXPECT_EQ(state->seek_target, 3);
+
+    decoder.value().close();
+    EXPECT_FALSE(decoder.value().is_open());
+    EXPECT_EQ(state->close_calls, 1);
+}
+
+TEST(VideoCodecTest, DispatchesEncoderToRegisteredBackend) {
+    ScopedVideoToolboxRegistration registration_guard;
+    auto state = std::make_shared<FakeEncoderState>();
+    const auto registered = register_video_encoder_backend(
+        VideoCodecBackendKind::VideoToolbox,
+        [state]() -> std::unique_ptr<VideoEncoderBackend> {
+            return std::make_unique<FakeVideoEncoderBackend>(state);
+        });
+    ASSERT_TRUE(registered.ok()) << registered.message();
+
+    VideoEncodeOptions options;
+    options.resolution = {16, 16};
+    options.frame_rate = Rational{30, 1};
+    options.backend = VideoCodecBackendKind::VideoToolbox;
+    const std::filesystem::path virtual_path = "/virtual/videotoolbox-output.mov";
+    auto encoder = VideoEncoder::open(virtual_path, options);
+    ASSERT_TRUE(encoder.ok()) << encoder.status().message();
+    EXPECT_TRUE(encoder.value().is_open());
+    EXPECT_EQ(encoder.value().backend_kind(), VideoCodecBackendKind::VideoToolbox);
+    EXPECT_EQ(state->open_calls, 1);
+    EXPECT_EQ(state->opened_path, virtual_path);
+    EXPECT_EQ(state->opened_options.backend, VideoCodecBackendKind::VideoToolbox);
+
+    const FrameData frame = make_solid_frame({16, 16}, Rgb{10, 20, 30}, 5);
+    const auto written = encoder.value().write_frame(frame);
+    ASSERT_TRUE(written.ok()) << written.message();
+    EXPECT_EQ(state->write_calls, 1);
+    EXPECT_EQ(state->last_source_frame, 5);
+
+    const auto finished = encoder.value().finish();
+    ASSERT_TRUE(finished.ok()) << finished.message();
+    EXPECT_EQ(state->finish_calls, 1);
+    EXPECT_TRUE(state->finished);
+    EXPECT_FALSE(encoder.value().is_open());
+
+    encoder.value().close();
+    EXPECT_EQ(state->close_calls, 1);
+}
+
+TEST(VideoCodecTest, ReportsUnavailableConfiguredBackend) {
+    ScopedVideoToolboxRegistration registration_guard;
+    if (has_video_decoder_backend(VideoCodecBackendKind::VideoToolbox) ||
+        has_video_encoder_backend(VideoCodecBackendKind::VideoToolbox)) {
+        GTEST_SKIP() << "VideoToolbox backend is available on this platform";
+    }
+
+    VideoDecodeOptions decode_options;
+    decode_options.backend = VideoCodecBackendKind::VideoToolbox;
+    auto decoder = VideoDecoder::open("/virtual/missing.mov", decode_options);
+    ASSERT_FALSE(decoder.ok());
+    EXPECT_EQ(decoder.status().code(), base::ErrorCode::kNotSupported);
+    EXPECT_NE(decoder.status().message().find("videotoolbox"), std::string::npos);
+
+    VideoEncodeOptions encode_options;
+    encode_options.resolution = {16, 16};
+    encode_options.backend = VideoCodecBackendKind::VideoToolbox;
+    auto encoder = VideoEncoder::open("/virtual/missing.mov", encode_options);
+    ASSERT_FALSE(encoder.ok());
+    EXPECT_EQ(encoder.status().code(), base::ErrorCode::kNotSupported);
+    EXPECT_NE(encoder.status().message().find("videotoolbox"), std::string::npos);
+}
+
+TEST(VideoCodecTest, RejectsAutoAsConcreteBackendRegistration) {
+    const auto decoder_status = register_video_decoder_backend(
+        VideoCodecBackendKind::Auto,
+        []() -> std::unique_ptr<VideoDecoderBackend> { return nullptr; });
+    EXPECT_FALSE(decoder_status.ok());
+    EXPECT_EQ(decoder_status.code(), base::ErrorCode::kInvalidArgument);
+    const auto encoder_status = register_video_encoder_backend(
+        VideoCodecBackendKind::Auto,
+        []() -> std::unique_ptr<VideoEncoderBackend> { return nullptr; });
+    EXPECT_FALSE(encoder_status.ok());
+    EXPECT_EQ(encoder_status.code(), base::ErrorCode::kInvalidArgument);
 }
 
 }  // namespace

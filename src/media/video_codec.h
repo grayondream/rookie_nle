@@ -8,6 +8,14 @@
 
 namespace rookie::nle {
 
+// Selects the backend behind the public VideoDecoder/VideoEncoder capability layer.
+// Auto currently resolves to FFmpeg; platform or hardware backends can be added later.
+enum class VideoCodecBackendKind {
+    Auto,
+    FFmpeg,
+    VideoToolbox,
+};
+
 struct VideoStreamInfo {
     int stream_index{-1};
     std::string codec_name{};
@@ -26,6 +34,7 @@ struct VideoDecodeOptions {
     // Invalid resolution keeps the source resolution.
     Resolution target_resolution{};
     PixelFormat target_format{PixelFormat::RGBA8Unorm};
+    VideoCodecBackendKind backend{VideoCodecBackendKind::Auto};
 };
 
 struct VideoEncodeOptions {
@@ -35,6 +44,7 @@ struct VideoEncodeOptions {
     std::string codec{"mpeg4"};
     std::int64_t bitrate{2'000'000};
     int gop_size{12};
+    VideoCodecBackendKind backend{VideoCodecBackendKind::Auto};
 };
 
 }  // namespace rookie::nle

@@ -9,6 +9,9 @@
 
 namespace rookie::nle {
 
+class VideoEncoderBackend;
+
+// Layer 2 capability facade: selects a backend from options and delegates all codec work.
 class VideoEncoder {
 public:
     VideoEncoder();
@@ -22,15 +25,15 @@ public:
                                            const VideoEncodeOptions& options);
 
     [[nodiscard]] bool is_open() const noexcept;
+    [[nodiscard]] VideoCodecBackendKind backend_kind() const noexcept;
     [[nodiscard]] base::Status write_frame(const FrameData& frame);
     [[nodiscard]] base::Status finish();
     void close() noexcept;
 
 private:
-    struct Impl;
-    explicit VideoEncoder(std::unique_ptr<Impl> impl);
+    explicit VideoEncoder(std::unique_ptr<VideoEncoderBackend> backend);
 
-    std::unique_ptr<Impl> impl_{};
+    std::unique_ptr<VideoEncoderBackend> backend_{};
 };
 
 }  // namespace rookie::nle
