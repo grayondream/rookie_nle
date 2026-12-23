@@ -13,6 +13,9 @@ assert(#files > 0, "namespace_headers: no installed headers found")
 for _, file in ipairs(files) do
     local content = io.readfile(file)
     local rewritten = content:gsub('(#include%s+")([^"]+)(")', function(prefix, target, suffix)
+        if target == "error/status.h" or target == "error/result.h" then
+            return prefix .. "rookie_nle/base/" .. target .. suffix
+        end
         if os.isfile(path.join(source_root, target)) then
             return prefix .. "rookie_nle/" .. target .. suffix
         end

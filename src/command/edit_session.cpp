@@ -60,99 +60,155 @@ void trim_effects_to_range(std::vector<Effect>& effects, const FrameRange& range
 
 }  // namespace
 
-EditCommand make_add_track(Track track) {
-    EditCommand command;
-    command.kind = EditCommandKind::AddTrack;
+PrimitiveEditCommand make_add_track(Track track) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::AddTrack;
     command.target = track.id;
     command.track = std::move(track);
     return command;
 }
 
-EditCommand make_remove_track(TrackId track_id) {
-    EditCommand command;
-    command.kind = EditCommandKind::RemoveTrack;
+PrimitiveEditCommand make_remove_track(TrackId track_id) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveTrack;
     command.target = track_id;
     return command;
 }
 
-EditCommand make_set_track_enabled(TrackId track_id, bool enabled) {
-    EditCommand command;
-    command.kind = EditCommandKind::SetTrackEnabled;
+PrimitiveEditCommand make_set_track_enabled(TrackId track_id, bool enabled) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackEnabled;
     command.target = track_id;
     command.enabled = enabled;
     return command;
 }
 
-EditCommand make_add_clip(TrackId track_id, Clip clip) {
-    EditCommand command;
-    command.kind = EditCommandKind::AddClip;
+PrimitiveEditCommand make_set_track_locked(TrackId track_id, bool locked) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackLocked;
+    command.target = track_id;
+    command.locked = locked;
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_muted(TrackId track_id, bool muted) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackMuted;
+    command.target = track_id;
+    command.muted = muted;
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_solo(TrackId track_id, bool solo) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackSolo;
+    command.target = track_id;
+    command.solo = solo;
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_name(TrackId track_id, std::string name) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackName;
+    command.target = track_id;
+    command.text = std::move(name);
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_layer(TrackId track_id, int layer) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackLayer;
+    command.target = track_id;
+    command.index = layer;
+    return command;
+}
+
+PrimitiveEditCommand make_add_clip(TrackId track_id, Clip clip) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::AddClip;
     command.parent = track_id;
     command.target = clip.id;
     command.clip = std::move(clip);
     return command;
 }
 
-EditCommand make_remove_clip(ClipId clip_id) {
-    EditCommand command;
-    command.kind = EditCommandKind::RemoveClip;
+PrimitiveEditCommand make_remove_clip(ClipId clip_id) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveClip;
     command.target = clip_id;
     return command;
 }
 
-EditCommand make_move_clip(ClipId clip_id, FrameNumber new_start) {
-    EditCommand command;
-    command.kind = EditCommandKind::MoveClip;
+PrimitiveEditCommand make_move_clip(ClipId clip_id, FrameNumber new_start) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::MoveClip;
     command.target = clip_id;
     command.frame = new_start;
     return command;
 }
 
-EditCommand make_trim_clip(ClipId clip_id, FrameRange timeline_range, FrameRange source_range) {
-    EditCommand command;
-    command.kind = EditCommandKind::TrimClip;
+PrimitiveEditCommand make_trim_clip(ClipId clip_id, FrameRange timeline_range,
+                                    FrameRange source_range) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::TrimClip;
     command.target = clip_id;
     command.timeline_range = timeline_range;
     command.source_range = source_range;
     return command;
 }
 
-EditCommand make_replace_clip(Clip clip) {
-    EditCommand command;
-    command.kind = EditCommandKind::ReplaceClip;
+PrimitiveEditCommand make_replace_clip(Clip clip) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::ReplaceClip;
     command.target = clip.id;
     command.clip = std::move(clip);
     return command;
 }
 
-EditCommand make_split_clip(ClipId clip_id, FrameNumber frame) {
-    EditCommand command;
-    command.kind = EditCommandKind::SplitClip;
+PrimitiveEditCommand make_split_clip(ClipId clip_id, FrameNumber frame) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SplitClip;
     command.target = clip_id;
     command.frame = frame;
     return command;
 }
 
-EditCommand make_add_effect(ClipId clip_id, Effect effect) {
-    EditCommand command;
-    command.kind = EditCommandKind::AddEffect;
+PrimitiveEditCommand make_split_clip_with_id(ClipId clip_id, FrameNumber frame,
+                                             ClipId right_id) {
+    PrimitiveEditCommand command = make_split_clip(clip_id, frame);
+    command.split_right_id = right_id;
+    return command;
+}
+
+PrimitiveEditCommand make_set_clip_name(ClipId clip_id, std::string name) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetClipName;
+    command.target = clip_id;
+    command.text = std::move(name);
+    return command;
+}
+
+PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::AddEffect;
     command.parent = clip_id;
     command.target = effect.id;
     command.effect = std::move(effect);
     return command;
 }
 
-EditCommand make_remove_effect(ClipId clip_id, EffectId effect_id) {
-    EditCommand command;
-    command.kind = EditCommandKind::RemoveEffect;
+PrimitiveEditCommand make_remove_effect(ClipId clip_id, EffectId effect_id) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveEffect;
     command.parent = clip_id;
     command.target = effect_id;
     return command;
 }
 
-EditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id, std::string name,
+PrimitiveEditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id, std::string name,
                                   ParamValue value) {
-    EditCommand command;
-    command.kind = EditCommandKind::SetEffectParam;
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetEffectParam;
     command.parent = clip_id;
     command.target = effect_id;
     command.param_name = std::move(name);
@@ -160,20 +216,91 @@ EditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id, std::strin
     return command;
 }
 
-EditCommand make_add_transition(ClipId clip_id, Transition transition) {
-    EditCommand command;
-    command.kind = EditCommandKind::AddTransition;
+PrimitiveEditCommand make_set_effect_keyframe(ClipId clip_id, EffectId effect_id,
+                                               std::string name,
+                                               std::vector<Keyframe> keyframes) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetEffectKeyframe;
+    command.parent = clip_id;
+    command.target = effect_id;
+    command.param_name = std::move(name);
+    command.keyframes = std::move(keyframes);
+    return command;
+}
+
+PrimitiveEditCommand make_remove_effect_keyframe(ClipId clip_id, EffectId effect_id,
+                                                  std::string name) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveEffectKeyframe;
+    command.parent = clip_id;
+    command.target = effect_id;
+    command.param_name = std::move(name);
+    return command;
+}
+
+PrimitiveEditCommand make_add_transition(ClipId clip_id, Transition transition) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::AddTransition;
     command.parent = clip_id;
     command.target = transition.id;
     command.transition = std::move(transition);
     return command;
 }
 
-EditCommand make_remove_transition(ClipId clip_id, TransitionId transition_id) {
-    EditCommand command;
-    command.kind = EditCommandKind::RemoveTransition;
+PrimitiveEditCommand make_remove_transition(ClipId clip_id, TransitionId transition_id) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveTransition;
     command.parent = clip_id;
     command.target = transition_id;
+    return command;
+}
+
+PrimitiveEditCommand make_set_transition_param(ClipId clip_id, TransitionId transition_id,
+                                               std::string name, ParamValue value) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTransitionParam;
+    command.parent = clip_id;
+    command.target = transition_id;
+    command.param_name = std::move(name);
+    command.value = std::move(value);
+    return command;
+}
+
+PrimitiveEditCommand make_remove_transition_param(ClipId clip_id, TransitionId transition_id,
+                                                   std::string name) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveTransitionParam;
+    command.parent = clip_id;
+    command.target = transition_id;
+    command.param_name = std::move(name);
+    return command;
+}
+
+PrimitiveEditCommand make_set_project_frame_rate(Rational rate) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetProjectFrameRate;
+    command.rate = rate;
+    return command;
+}
+
+PrimitiveEditCommand make_set_project_name(std::string name) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetProjectName;
+    command.text = std::move(name);
+    return command;
+}
+
+PrimitiveEditCommand make_set_project_resolution(Resolution resolution) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetProjectResolution;
+    command.resolution = resolution;
+    return command;
+}
+
+PrimitiveEditCommand make_set_project_audio_sample_rate(int sample_rate) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetProjectAudioSampleRate;
+    command.index = sample_rate;
     return command;
 }
 
@@ -198,10 +325,10 @@ void EditSession::set_publish_callback(PublishCallback callback) {
     publish_callback_ = std::move(callback);
 }
 
-base::Result<std::vector<EditCommand>> EditSession::normalize(
-    const Timeline& timeline, const EditCommand& command) const {
-    if (command.kind != EditCommandKind::SplitClip) {
-        return std::vector<EditCommand>{command};
+base::Result<std::vector<PrimitiveEditCommand>> EditSession::normalize(
+    const Timeline& timeline, const PrimitiveEditCommand& command) const {
+    if (command.kind != PrimitiveEditCommandKind::SplitClip) {
+        return std::vector<PrimitiveEditCommand>{command};
     }
     const Clip* clip = timeline.find_clip(command.target);
     if (clip == nullptr) {
@@ -226,7 +353,14 @@ base::Result<std::vector<EditCommand>> EditSession::normalize(
     left.source_range.duration = source_split - clip->source_range.start;
 
     Clip right = *clip;
-    right.id = generate_uuid_v7();
+    const ClipId right_id = command.split_right_id.is_nil()
+                                ? generate_uuid_v7()
+                                : command.split_right_id;
+    if (right_id == clip->id || timeline.find_clip(right_id) != nullptr) {
+        return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                   "split right clip id already exists");
+    }
+    right.id = right_id;
     right.timeline_range = FrameRange{command.frame,
                                       clip->timeline_range.end() - command.frame};
     right.source_range = FrameRange{source_split, clip->source_range.end() - source_split};
@@ -249,23 +383,23 @@ base::Result<std::vector<EditCommand>> EditSession::normalize(
     if (track == nullptr) {
         return not_found("track not found for split");
     }
-    std::vector<EditCommand> commands;
+    std::vector<PrimitiveEditCommand> commands;
     commands.push_back(make_replace_clip(left));
     commands.push_back(make_add_clip(track->id, right));
     return commands;
 }
 
-base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
-                                                         const EditCommand& command) const {
+base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
+    Timeline& timeline, const PrimitiveEditCommand& command) const {
     switch (command.kind) {
-        case EditCommandKind::AddTrack: {
+        case PrimitiveEditCommandKind::AddTrack: {
             base::Status status = timeline.add_track(command.track);
             if (!status.ok()) {
                 return status;
             }
             return make_remove_track(command.track.id);
         }
-        case EditCommandKind::RemoveTrack: {
+        case PrimitiveEditCommandKind::RemoveTrack: {
             const Track* track = timeline.find_track(command.target);
             if (track == nullptr) {
                 return not_found("track not found");
@@ -277,19 +411,77 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             }
             return make_add_track(std::move(removed));
         }
-        case EditCommandKind::SetTrackEnabled: {
+        case PrimitiveEditCommandKind::SetTrackEnabled: {
             Track* track = timeline.find_track(command.target);
             if (track == nullptr) {
                 return not_found("track not found");
             }
-            EditCommand inverse;
-            inverse.kind = EditCommandKind::SetTrackEnabled;
+            PrimitiveEditCommand inverse;
+            inverse.kind = PrimitiveEditCommandKind::SetTrackEnabled;
             inverse.target = command.target;
             inverse.enabled = track->enabled;
             track->enabled = command.enabled;
             return inverse;
         }
-        case EditCommandKind::AddClip: {
+        case PrimitiveEditCommandKind::SetTrackLocked: {
+            Track* track = timeline.find_track(command.target);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            PrimitiveEditCommand inverse;
+            inverse.kind = PrimitiveEditCommandKind::SetTrackLocked;
+            inverse.target = command.target;
+            inverse.locked = track->locked;
+            track->locked = command.locked;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackMuted: {
+            Track* track = timeline.find_track(command.target);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            PrimitiveEditCommand inverse;
+            inverse.kind = PrimitiveEditCommandKind::SetTrackMuted;
+            inverse.target = command.target;
+            inverse.muted = track->muted;
+            track->muted = command.muted;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackSolo: {
+            Track* track = timeline.find_track(command.target);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            PrimitiveEditCommand inverse;
+            inverse.kind = PrimitiveEditCommandKind::SetTrackSolo;
+            inverse.target = command.target;
+            inverse.solo = track->solo;
+            track->solo = command.solo;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackName: {
+            Track* track = timeline.find_track(command.target);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            PrimitiveEditCommand inverse = make_set_track_name(command.target, track->name);
+            track->name = command.text;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackLayer: {
+            Track* track = timeline.find_track(command.target);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            PrimitiveEditCommand inverse = make_set_track_layer(command.target, track->layer);
+            track->layer = command.index;
+            std::stable_sort(timeline.tracks.begin(), timeline.tracks.end(),
+                             [](const Track& lhs, const Track& rhs) {
+                                 return lhs.layer < rhs.layer;
+                             });
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::AddClip: {
             Track* track = timeline.find_track(command.parent);
             if (track == nullptr) {
                 return not_found("track not found");
@@ -304,20 +496,20 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             }
             return make_remove_clip(command.clip.id);
         }
-        case EditCommandKind::RemoveClip: {
+        case PrimitiveEditCommandKind::RemoveClip: {
             const Track* track = timeline.find_track_of_clip(command.target);
             const Clip* clip = timeline.find_clip(command.target);
             if (track == nullptr || clip == nullptr) {
                 return not_found("clip not found");
             }
-            EditCommand inverse = make_add_clip(track->id, *clip);
+            PrimitiveEditCommand inverse = make_add_clip(track->id, *clip);
             base::Status status = timeline.remove_clip(command.target);
             if (!status.ok()) {
                 return status;
             }
             return inverse;
         }
-        case EditCommandKind::MoveClip: {
+        case PrimitiveEditCommandKind::MoveClip: {
             Clip* clip = timeline.find_clip(command.target);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -326,7 +518,8 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             if (track == nullptr) {
                 return not_found("track not found");
             }
-            EditCommand inverse = make_move_clip(command.target, clip->timeline_range.start);
+            PrimitiveEditCommand inverse =
+                make_move_clip(command.target, clip->timeline_range.start);
             Clip moved = *clip;
             if (command.frame < 0) {
                 return invalid("move target frame is negative");
@@ -343,7 +536,7 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
                              });
             return inverse;
         }
-        case EditCommandKind::TrimClip: {
+        case PrimitiveEditCommandKind::TrimClip: {
             Clip* clip = timeline.find_clip(command.target);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -352,7 +545,7 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             if (track == nullptr) {
                 return not_found("track not found");
             }
-            EditCommand inverse =
+            PrimitiveEditCommand inverse =
                 make_trim_clip(command.target, clip->timeline_range, clip->source_range);
             Clip trimmed = *clip;
             trimmed.timeline_range = command.timeline_range;
@@ -368,7 +561,16 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
                              });
             return inverse;
         }
-        case EditCommandKind::ReplaceClip: {
+        case PrimitiveEditCommandKind::SetClipName: {
+            Clip* clip = timeline.find_clip(command.target);
+            if (clip == nullptr) {
+                return not_found("clip not found");
+            }
+            PrimitiveEditCommand inverse = make_set_clip_name(command.target, clip->name);
+            clip->name = command.text;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::ReplaceClip: {
             Clip* clip = timeline.find_clip(command.target);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -386,11 +588,11 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             if (!status.ok()) {
                 return status;
             }
-            EditCommand inverse = make_replace_clip(*clip);
+            PrimitiveEditCommand inverse = make_replace_clip(*clip);
             *clip = std::move(replacement);
             return inverse;
         }
-        case EditCommandKind::AddEffect: {
+        case PrimitiveEditCommandKind::AddEffect: {
             Clip* clip = timeline.find_clip(command.parent);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -413,7 +615,7 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             clip->effects.push_back(command.effect);
             return make_remove_effect(command.parent, command.effect.id);
         }
-        case EditCommandKind::RemoveEffect: {
+        case PrimitiveEditCommandKind::RemoveEffect: {
             Clip* clip = timeline.find_clip(command.parent);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -430,7 +632,7 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             clip->effects.erase(iterator);
             return make_add_effect(command.parent, std::move(removed));
         }
-        case EditCommandKind::SetEffectParam: {
+        case PrimitiveEditCommandKind::SetEffectParam: {
             Clip* clip = timeline.find_clip(command.parent);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -452,12 +654,66 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             if (existing == iterator->params.constants.end()) {
                 return not_found("effect parameter not found");
             }
-            EditCommand inverse = make_set_effect_param(command.parent, command.target,
+            PrimitiveEditCommand inverse = make_set_effect_param(command.parent, command.target,
                                                         command.param_name, existing->second);
             iterator->params.constants[command.param_name] = *command.value;
             return inverse;
         }
-        case EditCommandKind::AddTransition: {
+        case PrimitiveEditCommandKind::SetEffectKeyframe: {
+            Clip* clip = timeline.find_clip(command.parent);
+            if (clip == nullptr) {
+                return not_found("clip not found");
+            }
+            auto effect_it = std::find_if(clip->effects.begin(), clip->effects.end(),
+                                          [&command](const Effect& effect) {
+                                              return effect.id == command.target;
+                                          });
+            if (effect_it == clip->effects.end()) {
+                return not_found("effect not found");
+            }
+            if (command.param_name.empty()) {
+                return invalid("effect parameter name is missing");
+            }
+            PrimitiveEditCommand inverse;
+            if (const auto existing = effect_it->params.tracks.find(command.param_name);
+                existing != effect_it->params.tracks.end()) {
+                inverse = make_set_effect_keyframe(command.parent, command.target,
+                                                   command.param_name, existing->second.keys);
+            } else if (const auto constant = effect_it->params.constants.find(command.param_name);
+                       constant != effect_it->params.constants.end()) {
+                inverse = make_set_effect_param(command.parent, command.target,
+                                                command.param_name, constant->second);
+            } else {
+                inverse = make_remove_effect_keyframe(command.parent, command.target,
+                                                      command.param_name);
+            }
+            KeyframeTrack track;
+            track.keys = command.keyframes;
+            effect_it->params.set_track(command.param_name, std::move(track));
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::RemoveEffectKeyframe: {
+            Clip* clip = timeline.find_clip(command.parent);
+            if (clip == nullptr) {
+                return not_found("clip not found");
+            }
+            auto effect_it = std::find_if(clip->effects.begin(), clip->effects.end(),
+                                          [&command](const Effect& effect) {
+                                              return effect.id == command.target;
+                                          });
+            if (effect_it == clip->effects.end()) {
+                return not_found("effect not found");
+            }
+            const auto existing = effect_it->params.tracks.find(command.param_name);
+            if (existing == effect_it->params.tracks.end()) {
+                return not_found("effect keyframe track not found");
+            }
+            PrimitiveEditCommand inverse = make_set_effect_keyframe(
+                command.parent, command.target, command.param_name, existing->second.keys);
+            effect_it->params.tracks.erase(existing);
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::AddTransition: {
             Clip* clip = timeline.find_clip(command.parent);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -480,7 +736,7 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             clip->transitions.push_back(command.transition);
             return make_remove_transition(command.parent, command.transition.id);
         }
-        case EditCommandKind::RemoveTransition: {
+        case PrimitiveEditCommandKind::RemoveTransition: {
             Clip* clip = timeline.find_clip(command.parent);
             if (clip == nullptr) {
                 return not_found("clip not found");
@@ -497,17 +753,101 @@ base::Result<EditCommand> EditSession::execute_primitive(Timeline& timeline,
             clip->transitions.erase(iterator);
             return make_add_transition(command.parent, std::move(removed));
         }
-        case EditCommandKind::SplitClip:
+        case PrimitiveEditCommandKind::SetTransitionParam: {
+            Clip* clip = timeline.find_clip(command.parent);
+            if (clip == nullptr) {
+                return not_found("clip not found");
+            }
+            auto iterator = std::find_if(clip->transitions.begin(), clip->transitions.end(),
+                                         [&command](const Transition& transition) {
+                                             return transition.id == command.target;
+                                         });
+            if (iterator == clip->transitions.end()) {
+                return not_found("transition not found");
+            }
+            if (command.param_name.empty() || !command.value.has_value()) {
+                return invalid("transition parameter name or value is missing");
+            }
+            if (iterator->params.is_animated(command.param_name)) {
+                return invalid("transition parameter is animated");
+            }
+            PrimitiveEditCommand inverse;
+            const auto existing = iterator->params.constants.find(command.param_name);
+            if (existing == iterator->params.constants.end()) {
+                inverse =
+                    make_remove_transition_param(command.parent, command.target,
+                                                 command.param_name);
+            } else {
+                inverse = make_set_transition_param(command.parent, command.target,
+                                                    command.param_name, existing->second);
+            }
+            iterator->params.set(command.param_name, *command.value);
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::RemoveTransitionParam: {
+            Clip* clip = timeline.find_clip(command.parent);
+            if (clip == nullptr) {
+                return not_found("clip not found");
+            }
+            auto iterator = std::find_if(clip->transitions.begin(), clip->transitions.end(),
+                                         [&command](const Transition& transition) {
+                                             return transition.id == command.target;
+                                         });
+            if (iterator == clip->transitions.end()) {
+                return not_found("transition not found");
+            }
+            const auto existing = iterator->params.constants.find(command.param_name);
+            if (existing == iterator->params.constants.end()) {
+                return not_found("transition parameter not found");
+            }
+            PrimitiveEditCommand inverse = make_set_transition_param(
+                command.parent, command.target, command.param_name, existing->second);
+            iterator->params.erase(command.param_name);
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetProjectFrameRate: {
+            if (!command.rate.valid() || command.rate.num == 0) {
+                return invalid("project frame rate is invalid");
+            }
+            PrimitiveEditCommand inverse =
+                make_set_project_frame_rate(timeline.project_frame_rate);
+            timeline.project_frame_rate = command.rate;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetProjectName: {
+            PrimitiveEditCommand inverse = make_set_project_name(timeline.project_name);
+            timeline.project_name = command.text;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetProjectResolution: {
+            if (!command.resolution.valid()) {
+                return invalid("project resolution is invalid");
+            }
+            PrimitiveEditCommand inverse =
+                make_set_project_resolution(timeline.resolution);
+            timeline.resolution = command.resolution;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetProjectAudioSampleRate: {
+            if (command.index <= 0) {
+                return invalid("audio sample rate is invalid");
+            }
+            PrimitiveEditCommand inverse =
+                make_set_project_audio_sample_rate(timeline.audio_sample_rate);
+            timeline.audio_sample_rate = command.index;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SplitClip:
             return invalid("split command must be normalized before execution");
     }
     return invalid("unknown edit command kind");
 }
 
-base::Result<std::vector<EditCommand>> EditSession::execute_sequence(
-    Timeline& timeline, const std::vector<EditCommand>& commands) const {
-    std::vector<EditCommand> inverse;
+base::Result<std::vector<PrimitiveEditCommand>> EditSession::execute_sequence(
+    Timeline& timeline, const std::vector<PrimitiveEditCommand>& commands) const {
+    std::vector<PrimitiveEditCommand> inverse;
     inverse.reserve(commands.size());
-    for (const EditCommand& command : commands) {
+    for (const PrimitiveEditCommand& command : commands) {
         auto result = execute_primitive(timeline, command);
         if (!result.ok()) {
             return result.status();
@@ -517,7 +857,7 @@ base::Result<std::vector<EditCommand>> EditSession::execute_sequence(
     return inverse;
 }
 
-base::Status EditSession::apply(const EditCommand& command) {
+base::Status EditSession::apply(const PrimitiveEditCommand& command, std::string label) {
     auto normalized = normalize(timeline_, command);
     if (!normalized.ok()) {
         return normalized.status();
@@ -533,11 +873,15 @@ base::Status EditSession::apply(const EditCommand& command) {
     }
 
     HistoryEntry entry;
+    entry.label = label.empty() ? "Edit" : std::move(label);
     entry.forward = std::move(normalized).value();
     entry.inverse = std::move(inverse).value();
     timeline_ = std::move(working);
 
     if (in_transaction()) {
+        if (transaction_entry_.forward.empty() && !entry.label.empty()) {
+            transaction_entry_.label = entry.label;
+        }
         transaction_entry_.forward.insert(transaction_entry_.forward.end(), entry.forward.begin(),
                                           entry.forward.end());
         transaction_entry_.inverse.insert(transaction_entry_.inverse.end(), entry.inverse.begin(),
@@ -551,10 +895,12 @@ base::Status EditSession::apply(const EditCommand& command) {
     return commit_and_publish();
 }
 
-void EditSession::begin_transaction() {
+void EditSession::begin_transaction(const std::string& label) {
     if (transaction_depth_ == 0) {
         transaction_start_ = timeline_;
         transaction_entry_ = HistoryEntry{};
+        transaction_entry_.label = label;
+        transaction_label_ = label;
         dirty_ = false;
     }
     ++transaction_depth_;
@@ -571,9 +917,13 @@ base::Status EditSession::commit_transaction() {
     const bool has_changes = !transaction_entry_.forward.empty();
     HistoryEntry entry = std::move(transaction_entry_);
     transaction_entry_ = HistoryEntry{};
+    transaction_label_.clear();
     dirty_ = false;
     if (!has_changes) {
         return base::Status::success();
+    }
+    if (entry.label.empty()) {
+        entry.label = "Edit";
     }
     redo_stack_.clear();
     undo_stack_.push_back(std::move(entry));
@@ -587,6 +937,7 @@ void EditSession::rollback_transaction() {
     timeline_ = transaction_start_;
     timeline_.version = version_;
     transaction_depth_ = 0;
+    transaction_label_.clear();
     dirty_ = false;
     transaction_entry_ = HistoryEntry{};
 }
@@ -600,7 +951,8 @@ base::Status EditSession::undo() {
     }
     HistoryEntry entry = undo_stack_.back();
     Timeline working = timeline_;
-    std::vector<EditCommand> inverse_reversed(entry.inverse.rbegin(), entry.inverse.rend());
+    std::vector<PrimitiveEditCommand> inverse_reversed(entry.inverse.rbegin(),
+                                                       entry.inverse.rend());
     auto result = execute_sequence(working, inverse_reversed);
     if (!result.ok()) {
         return result.status();

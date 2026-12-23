@@ -38,6 +38,8 @@ const char* node_type_name(NodeType type) {
             return "encoder";
         case NodeType::Effect:
             return "effect";
+        case NodeType::Sticker:
+            return "sticker";
         case NodeType::Composite:
             return "composite";
         case NodeType::Convert:

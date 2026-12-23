@@ -3,18 +3,11 @@
 #include <cstdint>
 #include <string>
 
+#include "core/codec_value.h"
 #include "core/frame.h"
-#include "timeline/media.h"
+#include "core/media_value.h"
 
 namespace rookie::nle {
-
-// Selects the backend behind the public VideoDecoder/VideoEncoder capability layer.
-// Auto currently resolves to FFmpeg; platform or hardware backends can be added later.
-enum class VideoCodecBackendKind {
-    Auto,
-    FFmpeg,
-    VideoToolbox,
-};
 
 struct VideoStreamInfo {
     int stream_index{-1};

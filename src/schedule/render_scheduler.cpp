@@ -19,6 +19,7 @@ struct DedupeKey {
     FrameRange range{0, 0};
     OutputSpec output{};
     RenderMode mode{RenderMode::Preview};
+    std::uint64_t request_generation{0};
 
     bool operator==(const DedupeKey&) const noexcept = default;
 };
@@ -36,12 +37,14 @@ struct DedupeKeyHash {
         hasher.add_i64(key.output.frame_rate.den);
         hasher.add_u64(static_cast<std::uint64_t>(key.output.media));
         hasher.add_u64(static_cast<std::uint64_t>(key.mode));
+        hasher.add_u64(key.request_generation);
         return static_cast<std::size_t>(hasher.finish().hi);
     }
 };
 
 DedupeKey dedupe_key(const RenderRequest& request) {
-    return DedupeKey{request.timeline_version, request.range, request.output, request.mode};
+    return DedupeKey{request.timeline_version, request.range, request.output, request.mode,
+                     request.request_generation};
 }
 
 std::uint64_t hash_frame(std::uint64_t seed, FrameNumber frame, const FrameData& data) {
@@ -107,6 +110,22 @@ private:
     std::vector<DecoderSessionKey> keys_{};
 };
 
+struct OperationJobState {
+    UUID128 id{};
+    std::shared_ptr<OperationGraph> graph{};
+    OperationJobOptions options{};
+    int priority{2};
+    std::uint64_t sequence{0};
+    std::atomic<bool> cancel_requested{false};
+    std::atomic<bool> done{false};
+    ProgressState state{ProgressState::Queued};
+};
+
+struct NextJob {
+    std::shared_ptr<RenderJobState> render{};
+    std::shared_ptr<OperationJobState> operation{};
+};
+
 }  // namespace
 
 struct RenderScheduler::Impl {
@@ -118,12 +137,18 @@ struct RenderScheduler::Impl {
 
     mutable std::mutex queue_mutex;
     std::condition_variable queue_cv;
+    std::condition_variable operation_cv;
     std::vector<std::shared_ptr<RenderJobState>> queue;
     std::unordered_map<DedupeKey, std::shared_ptr<RenderJobState>, DedupeKeyHash> inflight;
-    std::shared_ptr<RenderJobState> active_job;
+    std::shared_ptr<RenderJobState> active_job{};
+    std::vector<std::shared_ptr<OperationJobState>> operation_queue{};
+    std::unordered_map<UUID128, std::shared_ptr<OperationJobState>, UUID128Hash>
+        operation_jobs{};
+    std::shared_ptr<OperationJobState> active_operation{};
     bool stop{false};
     std::uint64_t sequence{0};
     std::thread worker;
+    std::thread operation_worker;
 
     Impl(std::shared_ptr<TimelineRegistry> registry_in, GraphBuilderOptions builder_options,
          RenderSchedulerConfig config_in, DecoderSessionPool* pool)
@@ -132,7 +157,8 @@ struct RenderScheduler::Impl {
           admission(config_in.admission),
           config(config_in),
           session_pool(pool),
-          worker([this]() { worker_loop(); }) {}
+          worker([this]() { worker_loop(); }),
+          operation_worker([this]() { operation_worker_loop(); }) {}
 
     ~Impl() {
         {
@@ -149,16 +175,30 @@ struct RenderScheduler::Impl {
                 active_job->paused = false;
                 active_job->cv.notify_all();
             }
+            for (const auto& job : operation_queue) {
+                job->cancel_requested.store(true);
+            }
+            if (active_operation) {
+                active_operation->cancel_requested.store(true);
+            }
         }
         queue_cv.notify_all();
+        operation_cv.notify_all();
         if (worker.joinable()) {
             worker.join();
         }
+        if (operation_worker.joinable()) {
+            operation_worker.join();
+        }
         std::vector<std::shared_ptr<RenderJobState>> remaining;
+        std::vector<std::shared_ptr<OperationJobState>> remaining_operations;
         {
             const std::lock_guard<std::mutex> lock(queue_mutex);
             remaining.swap(queue);
+            remaining_operations.swap(operation_queue);
             inflight.clear();
+            operation_jobs.clear();
+            active_operation.reset();
         }
         for (const auto& job : remaining) {
             const std::lock_guard<std::mutex> lock(job->mutex);
@@ -166,6 +206,14 @@ struct RenderScheduler::Impl {
             job->state = ProgressState::Cancelled;
             job->report.cancelled = true;
             job->cv.notify_all();
+        }
+        for (const auto& job : remaining_operations) {
+            job->done.store(true);
+            job->state = ProgressState::Cancelled;
+            if (job->options.on_finished) {
+                job->options.on_finished(base::Status::error(base::ErrorCode::kCancelled,
+                                                             "scheduler stopped"));
+            }
         }
     }
 
@@ -208,6 +256,29 @@ struct RenderScheduler::Impl {
         std::shared_ptr<RenderJobState> job = *best;
         queue.erase(best);
         active_job = job;
+        return job;
+    }
+
+    std::shared_ptr<OperationJobState> pop_next_operation() {
+        std::unique_lock<std::mutex> lock(queue_mutex);
+        operation_cv.wait(lock, [this]() { return stop || !operation_queue.empty(); });
+        if (stop || operation_queue.empty()) {
+            return nullptr;
+        }
+        auto best = operation_queue.begin();
+        for (auto iterator = operation_queue.begin(); iterator != operation_queue.end();
+             ++iterator) {
+            const auto& candidate = *iterator;
+            const auto& current = *best;
+            if (candidate->priority < current->priority ||
+                (candidate->priority == current->priority &&
+                 candidate->sequence < current->sequence)) {
+                best = iterator;
+            }
+        }
+        std::shared_ptr<OperationJobState> job = *best;
+        operation_queue.erase(best);
+        active_operation = job;
         return job;
     }
 
@@ -268,6 +339,41 @@ struct RenderScheduler::Impl {
         finish_job(job, ProgressState::Failed, std::move(message));
     }
 
+    void run_operation(const std::shared_ptr<OperationJobState>& job) {
+        if (!job->graph) {
+            const base::Status status =
+                base::Status::error(base::ErrorCode::kInvalidArgument,
+                                    "operation graph is missing");
+            job->state = ProgressState::Failed;
+            job->done.store(true);
+            if (job->options.on_finished) {
+                job->options.on_finished(status);
+            }
+            return;
+        }
+        OperationContext context;
+        context.cancel_check = [job]() { return job->cancel_requested.load(); };
+        context.on_progress = job->options.on_progress;
+        job->state = ProgressState::Running;
+        context.report(ProgressState::Running, 0, 0, "");
+        base::Status status = job->graph->run(context);
+        if (status.ok() && job->cancel_requested.load()) {
+            status = base::Status::error(base::ErrorCode::kCancelled, "operation cancelled");
+        }
+        if (status.ok()) {
+            job->state = ProgressState::Completed;
+        } else if (status.code() == base::ErrorCode::kCancelled) {
+            job->state = ProgressState::Cancelled;
+        } else {
+            job->state = ProgressState::Failed;
+        }
+        context.report(job->state, 0, 0, status.ok() ? "" : status.message());
+        job->done.store(true);
+        if (job->options.on_finished) {
+            job->options.on_finished(status);
+        }
+    }
+
     void worker_loop() {
         while (true) {
             std::shared_ptr<RenderJobState> job = pop_next();
@@ -279,6 +385,23 @@ struct RenderScheduler::Impl {
                 const std::lock_guard<std::mutex> lock(queue_mutex);
                 if (active_job == job) {
                     active_job.reset();
+                }
+            }
+        }
+    }
+
+    void operation_worker_loop() {
+        while (true) {
+            std::shared_ptr<OperationJobState> job = pop_next_operation();
+            if (!job) {
+                return;
+            }
+            run_operation(job);
+            {
+                const std::lock_guard<std::mutex> lock(queue_mutex);
+                operation_jobs.erase(job->id);
+                if (active_operation == job) {
+                    active_operation.reset();
                 }
             }
         }
@@ -317,8 +440,32 @@ struct RenderScheduler::Impl {
                          snapshot.status().message());
                 return;
             }
-            auto compiled = compiler.compile_cached(*snapshot.value(), request.range,
-                                                    request.output);
+            base::Result<std::shared_ptr<const ExecutionPlan>> compiled =
+                base::Status::error(base::ErrorCode::kInternal, "not compiled");
+            const bool custom_compile =
+                !request.encode_output_path.empty() ||
+                request.media_root != compiler.builder_options().media_root;
+            if (!custom_compile) {
+                compiled = compiler.compile_cached(*snapshot.value(), request.range,
+                                                   request.output);
+            } else {
+                GraphBuilderOptions options = compiler.builder_options();
+                options.encode_output_path = request.encode_output_path;
+                options.encode_options = request.encode_options;
+                if (!request.media_root.empty()) {
+                    options.media_root = request.media_root;
+                }
+                PlanCompiler custom(std::move(options));
+                auto custom_plan = custom.compile(*snapshot.value(), request.range,
+                                                  request.output);
+                if (!custom_plan.ok()) {
+                    fail_job(job, ErrorCategory::Fatal, custom_plan.status().code(),
+                             custom_plan.status().message());
+                    return;
+                }
+                compiled = std::make_shared<const ExecutionPlan>(
+                    std::move(custom_plan).value());
+            }
             if (!compiled.ok()) {
                 fail_job(job, ErrorCategory::Fatal, compiled.status().code(),
                          compiled.status().message());
@@ -559,6 +706,33 @@ struct RenderScheduler::Impl {
         }
     }
 
+    UUID128 submit_operation(std::shared_ptr<OperationGraph> graph,
+                             OperationJobOptions options, UUID128 job_id) {
+        auto state = std::make_shared<OperationJobState>();
+        state->id = job_id.is_nil() ? generate_uuid_v7() : job_id;
+        state->graph = std::move(graph);
+        state->options = std::move(options);
+        state->priority = state->options.priority;
+        const std::lock_guard<std::mutex> lock(queue_mutex);
+        state->sequence = ++sequence;
+        operation_jobs[state->id] = state;
+        operation_queue.push_back(state);
+        operation_cv.notify_one();
+        return state->id;
+    }
+
+    base::Status cancel_operation(const UUID128& job_id) {
+        const std::lock_guard<std::mutex> lock(queue_mutex);
+        const auto iterator = operation_jobs.find(job_id);
+        if (iterator == operation_jobs.end()) {
+            return base::Status::error(base::ErrorCode::kNotFound,
+                                       "operation job not found");
+        }
+        iterator->second->cancel_requested.store(true);
+        operation_cv.notify_all();
+        return base::Status::success();
+    }
+
     RenderHandle enqueue(RenderRequest request, PlaybackContext playback) {
         const DedupeKey key = dedupe_key(request);
         const std::lock_guard<std::mutex> lock(queue_mutex);
@@ -602,6 +776,15 @@ RenderHandle RenderScheduler::start_preview(const RenderRequest& request,
     RenderRequest preview = request;
     preview.mode = RenderMode::Preview;
     return impl_->enqueue(std::move(preview), context);
+}
+
+UUID128 RenderScheduler::submit_operation(std::shared_ptr<OperationGraph> graph,
+                                          OperationJobOptions options, UUID128 job_id) {
+    return impl_->submit_operation(std::move(graph), std::move(options), job_id);
+}
+
+base::Status RenderScheduler::cancel_operation(const UUID128& job_id) {
+    return impl_->cancel_operation(job_id);
 }
 
 ResourceAdmission& RenderScheduler::admission() {

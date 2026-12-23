@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <system_error>
 
 #include "persist/migration.h"
@@ -40,6 +41,21 @@ CREATE TABLE IF NOT EXISTS media_keyframes (
     frame       INTEGER NOT NULL,
     byte_offset INTEGER NOT NULL,
     PRIMARY KEY (media_id, frame)
+);
+CREATE TABLE IF NOT EXISTS project_info (
+    id                 INTEGER PRIMARY KEY CHECK(id = 1),
+    project_id         TEXT    NOT NULL,
+    timeline_id        TEXT    NOT NULL,
+    name               TEXT    NOT NULL,
+    frame_rate_num     INTEGER NOT NULL,
+    frame_rate_den     INTEGER NOT NULL,
+    width              INTEGER NOT NULL,
+    height             INTEGER NOT NULL,
+    audio_sample_rate  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS media_assets (
+    media_id TEXT PRIMARY KEY,
+    payload  BLOB NOT NULL
 );
 )SQL";
 
@@ -114,6 +130,139 @@ std::vector<std::uint8_t> column_blob_bytes(const SqliteApi* api, ::sqlite3_stmt
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
     std::memcpy(bytes.data(), pointer, static_cast<std::size_t>(size));
     return bytes;
+}
+
+void append_u64(std::vector<std::uint8_t>& bytes, std::uint64_t value) {
+    for (int index = 0; index < 8; ++index) {
+        bytes.push_back(static_cast<std::uint8_t>(value >> (index * 8)));
+    }
+}
+
+void append_i64(std::vector<std::uint8_t>& bytes, std::int64_t value) {
+    append_u64(bytes, static_cast<std::uint64_t>(value));
+}
+
+void append_string(std::vector<std::uint8_t>& bytes, const std::string& value) {
+    append_u64(bytes, static_cast<std::uint64_t>(value.size()));
+    bytes.insert(bytes.end(), value.begin(), value.end());
+}
+
+bool read_u64(std::span<const std::uint8_t> bytes, std::size_t& offset, std::uint64_t& value) {
+    if (bytes.size() - offset < 8) {
+        return false;
+    }
+    value = 0;
+    for (int index = 0; index < 8; ++index) {
+        value |= static_cast<std::uint64_t>(bytes[offset + static_cast<std::size_t>(index)])
+                 << (index * 8);
+    }
+    offset += 8;
+    return true;
+}
+
+bool read_i64(std::span<const std::uint8_t> bytes, std::size_t& offset, std::int64_t& value) {
+    std::uint64_t raw = 0;
+    if (!read_u64(bytes, offset, raw)) {
+        return false;
+    }
+    value = static_cast<std::int64_t>(raw);
+    return true;
+}
+
+bool read_string(std::span<const std::uint8_t> bytes, std::size_t& offset, std::string& value) {
+    std::uint64_t size = 0;
+    if (!read_u64(bytes, offset, size) || size > bytes.size() - offset) {
+        return false;
+    }
+    value.assign(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
+                 bytes.begin() + static_cast<std::ptrdiff_t>(offset + size));
+    offset += static_cast<std::size_t>(size);
+    return true;
+}
+
+std::vector<std::uint8_t> encode_media_asset(const StoredMediaAsset& asset) {
+    std::vector<std::uint8_t> bytes;
+    append_u64(bytes, asset.id.hi);
+    append_u64(bytes, asset.id.lo);
+    append_u64(bytes, asset.media.media_id.hi);
+    append_u64(bytes, asset.media.media_id.lo);
+    append_string(bytes, asset.media.path);
+    append_u64(bytes, asset.media.file_size);
+    append_i64(bytes, asset.media.mtime_ns);
+    append_u64(bytes, asset.media.hash_prefix);
+    append_i64(bytes, asset.media.stream_index);
+    append_i64(bytes, asset.media.resolution.width);
+    append_i64(bytes, asset.media.resolution.height);
+    append_u64(bytes, static_cast<std::uint64_t>(asset.media.pixel_format));
+    append_i64(bytes, asset.media.sample_rate);
+    append_u64(bytes, asset.media.offline ? 1U : 0U);
+    append_string(bytes, asset.display_name);
+    append_u64(bytes, static_cast<std::uint64_t>(asset.type));
+    append_i64(bytes, asset.frame_rate.num);
+    append_i64(bytes, asset.frame_rate.den);
+    append_i64(bytes, asset.duration);
+    append_i64(bytes, asset.sample_rate);
+    append_u64(bytes, asset.offline ? 1U : 0U);
+    append_u64(bytes, static_cast<std::uint64_t>(asset.proxy_mode));
+    return bytes;
+}
+
+bool decode_media_asset(std::span<const std::uint8_t> bytes, StoredMediaAsset& asset) {
+    std::size_t offset = 0;
+    std::uint64_t u64 = 0;
+    std::int64_t i64 = 0;
+    if (!read_u64(bytes, offset, asset.id.hi) || !read_u64(bytes, offset, asset.id.lo) ||
+        !read_u64(bytes, offset, asset.media.media_id.hi) ||
+        !read_u64(bytes, offset, asset.media.media_id.lo) ||
+        !read_string(bytes, offset, asset.media.path) ||
+        !read_u64(bytes, offset, asset.media.file_size) ||
+        !read_i64(bytes, offset, asset.media.mtime_ns) ||
+        !read_u64(bytes, offset, asset.media.hash_prefix) ||
+        !read_i64(bytes, offset, i64)) {
+        return false;
+    }
+    asset.media.stream_index = static_cast<std::int32_t>(i64);
+    if (!read_i64(bytes, offset, i64)) {
+        return false;
+    }
+    asset.media.resolution.width = static_cast<std::int32_t>(i64);
+    if (!read_i64(bytes, offset, i64)) {
+        return false;
+    }
+    asset.media.resolution.height = static_cast<std::int32_t>(i64);
+    if (!read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.media.pixel_format = static_cast<PixelFormat>(u64);
+    if (!read_i64(bytes, offset, i64)) {
+        return false;
+    }
+    asset.media.sample_rate = static_cast<std::int32_t>(i64);
+    if (!read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.media.offline = u64 != 0;
+    if (!read_string(bytes, offset, asset.display_name) ||
+        !read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.type = static_cast<MediaType>(u64);
+    if (!read_i64(bytes, offset, asset.frame_rate.num) ||
+        !read_i64(bytes, offset, asset.frame_rate.den) ||
+        !read_i64(bytes, offset, asset.duration) ||
+        !read_i64(bytes, offset, i64)) {
+        return false;
+    }
+    asset.sample_rate = static_cast<int>(i64);
+    if (!read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.offline = u64 != 0;
+    if (!read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.proxy_mode = static_cast<ProxyMode>(u64);
+    return offset == bytes.size();
 }
 
 }  // namespace
@@ -492,6 +641,297 @@ base::Result<KeyframeIndex> SqliteStore::load_media_keyframes(const std::string&
                   static_cast<std::int64_t>(api_->column_int64(statement.get(), 1)));
     }
     return index;
+}
+
+base::Status SqliteStore::save_project_info(const StoredProjectInfo& info) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Statement statement(
+        api_, db_,
+        "INSERT INTO project_info(id, project_id, timeline_id, name, frame_rate_num, "
+        "frame_rate_den, width, height, audio_sample_rate) VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, "
+        "timeline_id=excluded.timeline_id, name=excluded.name, "
+        "frame_rate_num=excluded.frame_rate_num, frame_rate_den=excluded.frame_rate_den, "
+        "width=excluded.width, height=excluded.height, "
+        "audio_sample_rate=excluded.audio_sample_rate;");
+    if (!statement.valid()) {
+        return statement.error("prepare save_project_info");
+    }
+    const std::string project_id_text = info.project_id.to_string();
+    const std::string timeline_id_text = info.timeline_id.to_string();
+    base::Status status = bind_text(api_, statement.get(), 1, project_id_text);
+    if (!status.ok()) {
+        return status;
+    }
+    status = bind_text(api_, statement.get(), 2, timeline_id_text);
+    if (!status.ok()) {
+        return status;
+    }
+    status = bind_text(api_, statement.get(), 3, info.name);
+    if (!status.ok()) {
+        return status;
+    }
+    if (api_->bind_int64(statement.get(), 4, info.frame_rate.num) != 0 ||
+        api_->bind_int64(statement.get(), 5, info.frame_rate.den) != 0 ||
+        api_->bind_int64(statement.get(), 6, info.resolution.width) != 0 ||
+        api_->bind_int64(statement.get(), 7, info.resolution.height) != 0 ||
+        api_->bind_int64(statement.get(), 8, info.audio_sample_rate) != 0) {
+        return statement.error("bind save_project_info");
+    }
+    if (api_->step(statement.get()) != kSqliteDone) {
+        return statement.error("save_project_info");
+    }
+    return base::Status::success();
+}
+
+base::Status SqliteStore::save_media_assets(const std::vector<StoredMediaAsset>& assets) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    base::Status status = exec_locked("BEGIN IMMEDIATE;");
+    if (!status.ok()) {
+        return status;
+    }
+    status = exec_locked("DELETE FROM media_assets;");
+    if (!status.ok()) {
+        (void)exec_locked("ROLLBACK;");
+        return status;
+    }
+    for (const StoredMediaAsset& asset : assets) {
+        Statement statement(api_, db_,
+                            "INSERT INTO media_assets(media_id, payload) VALUES(?, ?);");
+        if (!statement.valid()) {
+            (void)exec_locked("ROLLBACK;");
+            return statement.error("prepare save_media_assets");
+        }
+        const std::string media_id_text = asset.id.to_string();
+        status = bind_text(api_, statement.get(), 1, media_id_text);
+        if (!status.ok()) {
+            (void)exec_locked("ROLLBACK;");
+            return status;
+        }
+        const std::vector<std::uint8_t> payload = encode_media_asset(asset);
+        status = bind_blob(api_, statement.get(), 2, payload);
+        if (!status.ok()) {
+            (void)exec_locked("ROLLBACK;");
+            return status;
+        }
+        if (api_->step(statement.get()) != kSqliteDone) {
+            (void)exec_locked("ROLLBACK;");
+            return statement.error("save_media_assets");
+        }
+    }
+    return exec_locked("COMMIT;");
+}
+
+base::Result<std::optional<StoredProjectInfo>> SqliteStore::load_project_info() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Statement statement(api_, db_,
+                        "SELECT project_id, timeline_id, name, frame_rate_num, "
+                        "frame_rate_den, width, height, audio_sample_rate "
+                        "FROM project_info WHERE id = 1;");
+    if (!statement.valid()) {
+        return statement.error("prepare load_project_info");
+    }
+    const int step_result = api_->step(statement.get());
+    if (step_result == kSqliteDone) {
+        return std::optional<StoredProjectInfo>{};
+    }
+    if (step_result != kSqliteRow) {
+        return statement.error("load_project_info");
+    }
+    const auto column_text = [this, &statement](int column) {
+        std::string text;
+        const unsigned char* raw = api_->column_text(statement.get(), column);
+        if (raw != nullptr) {
+            for (const unsigned char* cursor = raw; *cursor != 0; ++cursor) {
+                text.push_back(static_cast<char>(*cursor));
+            }
+        }
+        return text;
+    };
+    StoredProjectInfo info;
+    const auto project_id = UUID128::from_string(column_text(0));
+    const auto timeline_id = UUID128::from_string(column_text(1));
+    if (!project_id.has_value() || !timeline_id.has_value()) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "stored project identifiers are invalid");
+    }
+    info.project_id = *project_id;
+    info.timeline_id = *timeline_id;
+    info.name = column_text(2);
+    info.frame_rate = Rational{api_->column_int64(statement.get(), 3),
+                               api_->column_int64(statement.get(), 4)};
+    info.resolution = {static_cast<std::int32_t>(api_->column_int64(statement.get(), 5)),
+                       static_cast<std::int32_t>(api_->column_int64(statement.get(), 6))};
+    info.audio_sample_rate = static_cast<int>(api_->column_int64(statement.get(), 7));
+    return std::optional<StoredProjectInfo>{std::move(info)};
+}
+
+base::Status SqliteStore::save_project_bundle(const StoredProjectInfo& info,
+                                              const std::vector<StoredMediaAsset>& assets,
+                                              const Timeline& timeline) {
+    auto serialized = serialize_timeline(timeline);
+    if (!serialized.ok()) {
+        return serialized.status();
+    }
+    const std::vector<std::uint8_t> payload = std::move(serialized).value();
+    const std::string project_id_text = info.project_id.to_string();
+    const std::string timeline_id_text = info.timeline_id.to_string();
+    const std::string timeline_key_text = timeline.id.to_string();
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto fail = [this](base::Status status) {
+        (void)exec_locked("ROLLBACK;");
+        return status;
+    };
+    base::Status status = exec_locked("BEGIN IMMEDIATE;");
+    if (!status.ok()) {
+        return status;
+    }
+    {
+        Statement statement(
+            api_, db_,
+            "INSERT INTO project_info(id, project_id, timeline_id, name, frame_rate_num, "
+            "frame_rate_den, width, height, audio_sample_rate) VALUES(1, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id, "
+            "timeline_id=excluded.timeline_id, name=excluded.name, "
+            "frame_rate_num=excluded.frame_rate_num, frame_rate_den=excluded.frame_rate_den, "
+            "width=excluded.width, height=excluded.height, "
+            "audio_sample_rate=excluded.audio_sample_rate;");
+        if (!statement.valid()) {
+            return fail(statement.error("prepare save_project_bundle info"));
+        }
+        status = bind_text(api_, statement.get(), 1, project_id_text);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        status = bind_text(api_, statement.get(), 2, timeline_id_text);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        status = bind_text(api_, statement.get(), 3, info.name);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        if (api_->bind_int64(statement.get(), 4, info.frame_rate.num) != 0 ||
+            api_->bind_int64(statement.get(), 5, info.frame_rate.den) != 0 ||
+            api_->bind_int64(statement.get(), 6, info.resolution.width) != 0 ||
+            api_->bind_int64(statement.get(), 7, info.resolution.height) != 0 ||
+            api_->bind_int64(statement.get(), 8, info.audio_sample_rate) != 0) {
+            return fail(statement.error("bind save_project_bundle info"));
+        }
+        if (api_->step(statement.get()) != kSqliteDone) {
+            return fail(statement.error("save_project_bundle info"));
+        }
+    }
+    status = exec_locked("DELETE FROM media_assets;");
+    if (!status.ok()) {
+        return fail(status);
+    }
+    for (const StoredMediaAsset& asset : assets) {
+        Statement statement(api_, db_,
+                            "INSERT INTO media_assets(media_id, payload) VALUES(?, ?);");
+        if (!statement.valid()) {
+            return fail(statement.error("prepare save_project_bundle media"));
+        }
+        const std::string media_id_text = asset.id.to_string();
+        status = bind_text(api_, statement.get(), 1, media_id_text);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        const std::vector<std::uint8_t> media_payload = encode_media_asset(asset);
+        status = bind_blob(api_, statement.get(), 2, media_payload);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        if (api_->step(statement.get()) != kSqliteDone) {
+            return fail(statement.error("save_project_bundle media"));
+        }
+    }
+    {
+        Statement statement(
+            api_, db_,
+            "INSERT INTO timeline_snapshots(timeline_id, version, payload, updated_at) "
+            "VALUES(?, ?, ?, ?) ON CONFLICT(timeline_id) DO UPDATE SET "
+            "version=excluded.version, payload=excluded.payload, "
+            "updated_at=excluded.updated_at;");
+        if (!statement.valid()) {
+            return fail(statement.error("prepare save_project_bundle snapshot"));
+        }
+        status = bind_text(api_, statement.get(), 1, timeline_key_text);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        if (api_->bind_int64(statement.get(), 2,
+                             static_cast<long long>(timeline.version)) != 0 ||
+            api_->bind_int64(statement.get(), 4,
+                             static_cast<long long>(now_ms())) != 0) {
+            return fail(statement.error("bind save_project_bundle snapshot"));
+        }
+        status = bind_blob(api_, statement.get(), 3, payload);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        if (api_->step(statement.get()) != kSqliteDone) {
+            return fail(statement.error("save_project_bundle snapshot"));
+        }
+    }
+    {
+        Statement statement(
+            api_, db_,
+            "INSERT INTO recovery_points(timeline_id, version, payload, created_at) "
+            "VALUES(?, ?, ?, ?);");
+        if (!statement.valid()) {
+            return fail(statement.error("prepare save_project_bundle recovery"));
+        }
+        status = bind_text(api_, statement.get(), 1, timeline_key_text);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        if (api_->bind_int64(statement.get(), 2,
+                             static_cast<long long>(timeline.version)) != 0 ||
+            api_->bind_int64(statement.get(), 4,
+                             static_cast<long long>(now_ms())) != 0) {
+            return fail(statement.error("bind save_project_bundle recovery"));
+        }
+        status = bind_blob(api_, statement.get(), 3, payload);
+        if (!status.ok()) {
+            return fail(status);
+        }
+        if (api_->step(statement.get()) != kSqliteDone) {
+            return fail(statement.error("save_project_bundle recovery"));
+        }
+    }
+    status = prune_locked(timeline.id, 50);
+    if (!status.ok()) {
+        return fail(status);
+    }
+    return exec_locked("COMMIT;");
+}
+
+base::Result<std::vector<StoredMediaAsset>> SqliteStore::load_media_assets() const {
+    std::vector<StoredMediaAsset> assets;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Statement statement(api_, db_, "SELECT payload FROM media_assets ORDER BY media_id ASC;");
+    if (!statement.valid()) {
+        return statement.error("prepare load_media_assets");
+    }
+    while (true) {
+        const int step_result = api_->step(statement.get());
+        if (step_result == kSqliteDone) {
+            break;
+        }
+        if (step_result != kSqliteRow) {
+            return statement.error("load_media_assets");
+        }
+        const std::vector<std::uint8_t> payload =
+            column_blob_bytes(api_, statement.get(), 0);
+        StoredMediaAsset asset;
+        if (!decode_media_asset(payload, asset)) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "stored media asset payload is corrupted");
+        }
+        assets.push_back(std::move(asset));
+    }
+    return assets;
 }
 
 base::Status SqliteStore::backup_to(const std::filesystem::path& destination) const {

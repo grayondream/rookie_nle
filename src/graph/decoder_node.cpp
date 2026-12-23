@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "graph/node_utils.h"
+#include "media/media_validation.h"
 #include "media/video_decoder.h"
 
 namespace rookie::nle {
@@ -17,10 +18,12 @@ struct DecoderNode::Runtime {
     bool unavailable{false};
 };
 
-DecoderNode::DecoderNode(NodeId id, MediaRef media, PortDesc output_desc)
+DecoderNode::DecoderNode(NodeId id, MediaRef media, PortDesc output_desc,
+                         std::filesystem::path media_root)
     : NodeBase(id, 1),
       media_(std::move(media)),
       output_desc_(output_desc),
+      media_root_(std::move(media_root)),
       runtime_(std::make_unique<Runtime>()) {}
 
 DecoderNode::~DecoderNode() = default;
@@ -71,7 +74,10 @@ void DecoderNode::execute(FrameContext& context) {
         options.stream_index = media_.stream_index;
         options.target_resolution = output_desc_.resolution;
         options.target_format = PixelFormat::RGBA8Unorm;
-        auto opened = VideoDecoder::open(media_.path, options);
+        const std::filesystem::path media_path =
+            media_root_.empty() ? std::filesystem::path{media_.path}
+                                : resolve_project_path(media_.path, media_root_);
+        auto opened = VideoDecoder::open(media_path, options);
         if (!opened.ok()) {
             runtime_->unavailable = true;
             store_output(context, *input);

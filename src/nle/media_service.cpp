@@ -1,0 +1,368 @@
+#include "nle/services.h"
+
+#include <algorithm>
+#include <memory>
+#include <utility>
+
+#include "media/media_validation.h"
+#include "nle/session_impl.h"
+#include "ops/project_nodes.h"
+
+namespace rookie::nle {
+namespace {
+
+base::Status invalid(std::string message) {
+    return base::Status::error(base::ErrorCode::kInvalidArgument, std::move(message));
+}
+
+base::Status not_found(std::string message) {
+    return base::Status::error(base::ErrorCode::kNotFound, std::move(message));
+}
+
+std::filesystem::path project_directory(const NleSessionImpl& session,
+                                        const std::filesystem::path& fallback) {
+    (void)fallback;
+    const auto project = session.current_project_path();
+    if (!project.empty()) {
+        return project.parent_path().empty() ? std::filesystem::path{"."}
+                                             : project.parent_path();
+    }
+    std::error_code error;
+    const auto cwd = std::filesystem::current_path(error);
+    return error ? std::filesystem::path{"."} : cwd;
+}
+
+bool timeline_references_media(const Timeline& timeline, MediaId id, const std::string& path) {
+    for (const Track& track : timeline.tracks) {
+        for (const Clip& clip : track.clips) {
+            const MediaRef* media = clip.media_source();
+            if (media == nullptr) {
+                continue;
+            }
+            if ((!id.is_nil() && media->media_id == id) ||
+                (!path.empty() && media->path == path)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<PrimitiveEditCommand> relink_clip_commands(const Timeline& timeline, MediaId id,
+                                                       const std::string& old_path,
+                                                       const MediaRef& new_media) {
+    std::vector<PrimitiveEditCommand> commands;
+    for (const Track& track : timeline.tracks) {
+        for (const Clip& clip : track.clips) {
+            const MediaRef* media = clip.media_source();
+            if (media == nullptr) {
+                continue;
+            }
+            if ((!id.is_nil() && media->media_id == id) ||
+                (!old_path.empty() && media->path == old_path)) {
+                Clip replaced = clip;
+                replaced.source = new_media;
+                commands.push_back(make_replace_clip(std::move(replaced)));
+            }
+        }
+    }
+    return commands;
+}
+
+base::Status apply_relink_to_timeline(NleSessionImpl& session,
+                                      std::vector<PrimitiveEditCommand> commands) {
+    if (commands.empty()) {
+        return base::Status::success();
+    }
+    if (session.preview_active_) {
+        return invalid("cannot relink media while preview transaction is active");
+    }
+    session.edit_session.begin_transaction("Relink Media");
+    for (const PrimitiveEditCommand& command : commands) {
+        const base::Status status = session.edit_session.apply(command, "Relink Media");
+        if (!status.ok()) {
+            session.edit_session.rollback_transaction();
+            return status;
+        }
+    }
+    const base::Status status = session.edit_session.commit_transaction();
+    if (!status.ok()) {
+        return status;
+    }
+    session.publish_formal_snapshot();
+    session.mark_changed();
+    Event event;
+    event.kind = EventKind::TimelineChanged;
+    event.timeline_version = session.edit_session.version();
+    event.affected.push_back(session.formal_timeline().id);
+    event.message = "media relinked";
+    session.events->emit_event(std::move(event));
+    return base::Status::success();
+}
+
+base::Status update_asset_path(NleSessionImpl& session, MediaId id,
+                               const std::filesystem::path& new_path,
+                               const MediaRef& old_media, bool mark_offline,
+                               bool update_clips) {
+    auto old_asset = session.public_media_asset(id);
+    if (!old_asset.has_value()) {
+        return not_found("media asset not found");
+    }
+    std::filesystem::path stored_path;
+    MediaRef media = old_media;
+    bool offline = mark_offline;
+    if (!mark_offline) {
+        auto new_media = make_media_ref(new_path, project_directory(session, new_path),
+                                        old_media.stream_index, old_media.resolution,
+                                        old_media.pixel_format, old_media.sample_rate);
+        if (!new_media.ok()) {
+            return new_media.status();
+        }
+        media = new_media.value();
+        media.media_id = id;
+        offline = false;
+    } else {
+        media.offline = true;
+    }
+    if (update_clips) {
+        const auto commands = relink_clip_commands(session.formal_timeline(), id, old_media.path,
+                                                   media);
+        const base::Status status = apply_relink_to_timeline(session, commands);
+        if (!status.ok()) {
+            return status;
+        }
+    }
+    {
+        const std::lock_guard<std::mutex> lock(session.state_mutex);
+        auto iterator = session.media_library.find(id);
+        if (iterator == session.media_library.end()) {
+            return not_found("media asset not found");
+        }
+        iterator->second.media = media;
+        iterator->second.offline = offline;
+    }
+    session.mark_changed();
+    Event event;
+    event.kind = EventKind::MediaLibraryChanged;
+    event.timeline_version = session.edit_session.version();
+    event.affected = {id};
+    event.message = offline ? "media offline" : "media updated";
+    session.events->emit_event(std::move(event));
+    return base::Status::success();
+}
+
+}  // namespace
+
+MediaService::~MediaService() = default;
+
+base::Status MediaService::import_media(
+    const std::vector<std::filesystem::path>& paths) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    if (paths.empty()) {
+        return invalid("media import path list is empty");
+    }
+    const JobId job_id = generate_uuid_v7();
+    auto graph = std::make_shared<OperationGraph>();
+    struct ProbeEntry {
+        MediaId id{};
+        std::shared_ptr<MediaProbeResult> result{};
+    };
+    auto entries = std::make_shared<std::vector<ProbeEntry>>();
+    const std::filesystem::path project_dir =
+        project_directory(*session_, std::filesystem::path{"."});
+    for (std::size_t index = 0; index < paths.size(); ++index) {
+        const MediaId media_id = generate_uuid_v7();
+        auto result = std::make_shared<MediaProbeResult>();
+        const NodeId node_id = derive_uuid(job_id, "probe", index);
+        auto node = std::make_shared<MediaProbeNode>(node_id, media_id, paths[index],
+                                                     project_dir, result);
+        const base::Status added = graph->add_node(std::move(node));
+        if (!added.ok()) {
+            return added;
+        }
+        entries->push_back(ProbeEntry{media_id, std::move(result)});
+    }
+    auto paths_copy = std::make_shared<std::vector<std::filesystem::path>>(paths);
+    const TimelineVersion timeline_version = session_->edit_session.version();
+    OperationJobOptions options;
+    options.priority = 4;
+    options.on_progress = [session = session_, job_id](const Progress& progress) {
+        JobProgressEvent event;
+        event.job_id = job_id;
+        event.kind = JobKind::MediaImport;
+        event.state = progress.state;
+        event.frame = progress.frame;
+        event.total = progress.total;
+        event.message = progress.message;
+        session->events->emit_job(std::move(event));
+    };
+    options.on_finished = [session = session_, entries, paths_copy, job_id,
+                           timeline_version](const base::Status& status) {
+        bool changed = false;
+        for (std::size_t index = 0; index < entries->size(); ++index) {
+            const auto& entry = (*entries)[index];
+            if (!entry.result->attempted) {
+                continue;
+            }
+            if (entry.result->status.ok()) {
+                const base::Status added =
+                    session->add_probed_asset(*entry.result, true, timeline_version);
+                if (added.ok()) {
+                    changed = true;
+                }
+            } else {
+                Event event;
+                event.kind = EventKind::Error;
+                event.timeline_version = timeline_version;
+                event.affected = {entry.id};
+                event.message = index < paths_copy->size()
+                                    ? (*paths_copy)[index].string() + ": " +
+                                          entry.result->status.message()
+                                    : entry.result->status.message();
+                session->events->emit_event(std::move(event));
+            }
+        }
+        if (changed) {
+            session->mark_changed();
+        }
+        Event progress;
+        progress.kind = EventKind::MediaImportProgress;
+        progress.timeline_version = timeline_version;
+        progress.message = status.ok() ? "media import finished" : status.message();
+        for (const auto& entry : *entries) {
+            progress.affected.push_back(entry.id);
+        }
+        session->events->emit_event(std::move(progress));
+        JobProgressEvent final_event;
+        final_event.job_id = job_id;
+        final_event.kind = JobKind::MediaImport;
+        final_event.state = status.ok() ? ProgressState::Completed
+                                        : (status.code() == base::ErrorCode::kCancelled
+                                               ? ProgressState::Cancelled
+                                               : ProgressState::Failed);
+        final_event.message = status.ok() ? "" : status.message();
+        session->events->emit_job(std::move(final_event));
+    };
+    (void)session_->scheduler->submit_operation(std::move(graph), std::move(options), job_id);
+    return base::Status::success();
+}
+
+base::Result<std::vector<MediaAsset>> MediaService::assets() const {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    return session_->public_media_assets();
+}
+
+base::Result<MediaAsset> MediaService::asset(MediaId id) const {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    const auto asset = session_->public_media_asset(id);
+    if (!asset.has_value()) {
+        return not_found("media asset not found");
+    }
+    return *asset;
+}
+
+base::Status MediaService::remove_media(MediaId id) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    std::string stored_path;
+    bool found = false;
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        const auto iterator = session_->media_library.find(id);
+        if (iterator != session_->media_library.end()) {
+            found = true;
+            stored_path = iterator->second.media.path;
+        }
+    }
+    if (!found) {
+        return not_found("media asset not found");
+    }
+    if (timeline_references_media(session_->formal_timeline(), id, stored_path)) {
+        return invalid("media is referenced by timeline clips");
+    }
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        session_->media_library.erase(id);
+    }
+    session_->mark_changed();
+    Event event;
+    event.kind = EventKind::MediaLibraryChanged;
+    event.timeline_version = session_->edit_session.version();
+    event.affected = {id};
+    event.message = "media removed";
+    session_->events->emit_event(std::move(event));
+    return base::Status::success();
+}
+
+base::Status MediaService::relink_media(MediaId id, const std::filesystem::path& new_path) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    if (new_path.empty()) {
+        return invalid("relink path is empty");
+    }
+    const auto asset = session_->public_media_asset(id);
+    if (!asset.has_value()) {
+        return not_found("media asset not found");
+    }
+    MediaRef old_media;
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        const auto iterator = session_->media_library.find(id);
+        if (iterator == session_->media_library.end()) {
+            return not_found("media asset not found");
+        }
+        old_media = iterator->second.media;
+    }
+    return update_asset_path(*session_, id, new_path, old_media, false, true);
+}
+
+base::Status MediaService::refresh_media(MediaId id) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    const auto asset = session_->public_media_asset(id);
+    if (!asset.has_value()) {
+        return not_found("media asset not found");
+    }
+    const auto project_dir = project_directory(*session_,
+                                               std::filesystem::path{asset->path});
+    const std::filesystem::path resolved =
+        resolve_project_path(asset->path, project_dir);
+    MediaRef old_media;
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        const auto iterator = session_->media_library.find(id);
+        if (iterator == session_->media_library.end()) {
+            return not_found("media asset not found");
+        }
+        old_media = iterator->second.media;
+    }
+    std::error_code error;
+    if (!std::filesystem::exists(resolved, error) || error) {
+        return update_asset_path(*session_, id, resolved, old_media, true, false);
+    }
+    auto fingerprint = validate_media_ref(old_media, project_dir);
+    if (fingerprint.ok()) {
+        if (old_media.offline || asset->offline) {
+            return update_asset_path(*session_, id, resolved, old_media, false, false);
+        }
+        Event event;
+        event.kind = EventKind::MediaLibraryChanged;
+        event.timeline_version = session_->edit_session.version();
+        event.affected = {id};
+        event.message = "media refreshed";
+        session_->events->emit_event(std::move(event));
+        return base::Status::success();
+    }
+    return update_asset_path(*session_, id, resolved, old_media, false, true);
+}
+
+}  // namespace rookie::nle

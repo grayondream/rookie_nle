@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <variant>
+
+namespace rookie::nle {
+
+enum class EffectType {
+    Blur,
+    Brightness,
+    Contrast,
+    Saturation,
+    Invert,
+    ColorConvert,
+    Scale,
+    ModelSegmentation,
+    ModelGeneric,
+    Custom,
+    Sticker,
+};
+
+enum class InterpType {
+    Linear,
+    Step,
+    Bezier,
+};
+
+using ParamValue = std::variant<std::int64_t, float, bool, std::string>;
+
+enum class Boundary {
+    In,
+    Out,
+};
+
+enum class TransKind {
+    CrossDissolve,
+    Wipe,
+    DipToBlack,
+    Custom,
+};
+
+}  // namespace rookie::nle

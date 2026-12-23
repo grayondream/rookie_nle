@@ -2,18 +2,30 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
+#include "algorithm/compositor.h"
 #include "graph/node_utils.h"
 
 namespace rookie::nle {
 
-CompositeNode::CompositeNode(NodeId id, PortDesc output_desc, FrameMapper mapper, int input_count)
+struct CompositeNode::Runtime {
+    std::optional<Compositor> compositor{};
+    std::optional<TransitionRenderer> transition_renderer{};
+};
+
+CompositeNode::CompositeNode(NodeId id, PortDesc output_desc, FrameMapper mapper,
+                             int input_count, AlgorithmBackendKind backend_kind)
     : NodeBase(id, input_count > 0 ? input_count : 0),
       output_desc_(output_desc),
-      mapper_(std::move(mapper)) {
+      mapper_(std::move(mapper)),
+      backend_kind_(backend_kind),
+      runtime_(std::make_unique<Runtime>()) {
     layers_.resize(static_cast<std::size_t>(input_count > 0 ? input_count : 0));
 }
+
+CompositeNode::~CompositeNode() = default;
 
 void CompositeNode::set_layer(int port, CompositeLayer layer) {
     if (port < 0 || port >= input_count()) {
@@ -73,10 +85,30 @@ void CompositeNode::execute(FrameContext& context) {
             store_output(context, std::move(output));
             return;
         }
+        if (!runtime_->transition_renderer.has_value()) {
+            auto created = TransitionRenderer::create(backend_kind_);
+            if (!created.ok()) {
+                context.record_error(ErrorCategory::Frame, created.status().code(),
+                                     created.status().message(), id_);
+                return;
+            }
+            runtime_->transition_renderer.emplace(std::move(created).value());
+        }
         const float progress =
             static_cast<float>(local_frame - transition.mix_range.start) /
             static_cast<float>(transition.mix_range.duration);
-        FrameData output = blend_transition(*previous, *next, transition.kind, progress);
+        TransitionRequest request;
+        request.previous = previous;
+        request.next = next;
+        request.kind = transition.kind;
+        request.progress = progress;
+        FrameData output;
+        const base::Status rendered =
+            runtime_->transition_renderer->render(request, output);
+        if (!rendered.ok()) {
+            context.record_error(ErrorCategory::Frame, rendered.code(), rendered.message(), id_);
+            return;
+        }
         output.desc = output_desc_;
         ContentHasher hasher;
         hasher.add_u64(output.content_signature.hi);
@@ -88,8 +120,17 @@ void CompositeNode::execute(FrameContext& context) {
         return;
     }
 
-    bool has_frame = false;
-    FrameData accumulator;
+    if (!runtime_->compositor.has_value()) {
+        auto created = Compositor::create(backend_kind_);
+        if (!created.ok()) {
+            context.record_error(ErrorCategory::Frame, created.status().code(),
+                                 created.status().message(), id_);
+            return;
+        }
+        runtime_->compositor.emplace(std::move(created).value());
+    }
+    CompositorRequest request;
+    request.output_desc = output_desc_;
     for (int port = 0; port < input_count(); ++port) {
         const FrameData* input = fetch_input(context, port);
         if (input == nullptr) {
@@ -99,19 +140,13 @@ void CompositeNode::execute(FrameContext& context) {
         if (!layer.active_range.empty() && !layer.active_range.contains(local_frame)) {
             continue;
         }
-        if (!has_frame) {
-            accumulator = *input;
-            if (layer.opacity < 1.0F) {
-                accumulator = blend_frames(make_black_frame(output_desc_), accumulator,
-                                          layer.opacity);
-            }
-            has_frame = true;
-        } else {
-            accumulator = blend_frames(accumulator, *input, layer.opacity);
-        }
+        request.layers.push_back(CompositorLayer{input, layer.opacity});
     }
-    if (!has_frame) {
-        accumulator = make_black_frame(output_desc_);
+    FrameData accumulator;
+    const base::Status composed = runtime_->compositor->composite(request, accumulator);
+    if (!composed.ok()) {
+        context.record_error(ErrorCategory::Frame, composed.code(), composed.message(), id_);
+        return;
     }
     accumulator.desc = output_desc_;
     ContentHasher hasher;

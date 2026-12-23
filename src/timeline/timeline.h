@@ -7,24 +7,16 @@
 #include <variant>
 #include <vector>
 
+#include "core/clip_flags.h"
 #include "error/status.h"
 #include "timeline/effect.h"
 #include "timeline/media.h"
 
 namespace rookie::nle {
 
-using TimelineVersion = std::uint64_t;
-
-struct ClipFlags {
-    bool offline{false};
-    bool locked{false};
-    bool baked{false};
-
-    bool operator==(const ClipFlags&) const noexcept = default;
-};
-
 struct Clip {
     ClipId id{};
+    std::string name{};
     ClipSource source{MediaRef{}};
     Rational source_frame_rate{30, 1};
     FrameRange source_range{0, 0};
@@ -55,6 +47,9 @@ struct Track {
     int layer{0};
     std::vector<Clip> clips{};
     bool enabled{true};
+    bool locked{false};
+    bool muted{false};
+    bool solo{false};
     std::string name{};
 
     bool operator==(const Track&) const noexcept = default;
@@ -62,7 +57,10 @@ struct Track {
 
 struct Timeline {
     TimelineId id{};
+    std::string project_name{};
     Rational project_frame_rate{30, 1};
+    Resolution resolution{1920, 1080};
+    int audio_sample_rate{48000};
     std::vector<Track> tracks{};
     TimelineVersion version{0};
 

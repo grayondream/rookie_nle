@@ -63,25 +63,32 @@ target("rookie_nle")
     add_packages("spdlog", "magic_enum", "ffmpeg")
     add_cxflags("-fPIC")
     add_files("src/**.cpp")
-    -- Install modular public headers under a single rookie_nle include namespace.
+    -- Install only the application-level public API and stable public value types.
+    -- Internal engine headers (graph/schedule/persist/codec backends/operations) are not installed.
     add_headerfiles(
         "src/nle/nle.h",
         {rootdir = "src/nle", prefixdir = "rookie_nle"})
     add_headerfiles(
-        "src/core/*.h",
-        "src/timeline/*.h",
-        "src/command/*.h",
-        "src/graph/*.h",
-        "src/schedule/*.h",
-        "src/media/*.h",
-        "src/cache/*.h",
-        "src/persist/migration.h",
-        "src/persist/timeline_serializer.h",
-        "src/persist/sqlite_store.h",
-        "src/persist/timeline_store.h",
+        "src/nle/types.h",
+        "src/nle/commands.h",
+        "src/nle/services.h",
+        "src/nle/session.h",
+        "src/core/frame.h",
+        "src/core/frame_data.h",
+        "src/core/signature.h",
+        "src/core/uuid.h",
+        "src/core/clip_flags.h",
+        "src/core/media_value.h",
+        "src/core/effect_value.h",
+        "src/core/codec_value.h",
         {rootdir = "src", prefixdir = "rookie_nle"})
     set_prefixdir("/", {includedir = "include", libdir = "libs"})
     after_install(function (target)
+        local base_error_src = path.join(os.projectdir(), "thirdparty/rookie_base/src/error")
+        local base_error_dst = path.join(target:includedir(), "rookie_nle/base/error")
+        os.mkdir(base_error_dst)
+        os.cp(path.join(base_error_src, "status.h"), base_error_dst)
+        os.cp(path.join(base_error_src, "result.h"), base_error_dst)
         os.execv(os.programfile(), {
             "lua",
             "-q",

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <memory>
+
+#include "algorithm/backend_kind.h"
 #include "graph/node.h"
 #include "timeline/effect.h"
 #include "timeline/frame_mapping.h"
@@ -8,7 +11,9 @@ namespace rookie::nle {
 
 class EffectNode : public NodeBase {
 public:
-    EffectNode(NodeId id, Effect effect, FrameRange clip_range, PortDesc desc, FrameMapper mapper);
+    EffectNode(NodeId id, Effect effect, FrameRange clip_range, PortDesc desc, FrameMapper mapper,
+               AlgorithmBackendKind backend_kind = AlgorithmBackendKind::Auto);
+    ~EffectNode() override;
 
     [[nodiscard]] NodeType type() const override {
         return NodeType::Effect;
@@ -24,10 +29,13 @@ public:
     }
 
 private:
+    struct Runtime;
     Effect effect_{};
     FrameRange clip_range_{};
     PortDesc desc_{};
     FrameMapper mapper_{};
+    AlgorithmBackendKind backend_kind_{AlgorithmBackendKind::Auto};
+    std::unique_ptr<Runtime> runtime_{};
 };
 
 }  // namespace rookie::nle

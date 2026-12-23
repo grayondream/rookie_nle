@@ -140,7 +140,7 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
     std::vector<TrackRoot> track_roots;
 
     for (const Track& track : timeline.tracks) {
-        if (!track.enabled) {
+        if (!track.enabled || track.kind != TrackKind::Video) {
             continue;
         }
         std::vector<Branch> branches;
@@ -234,7 +234,8 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                 root_desc = source->output_desc(0);
                 if (const MediaRef* media = clip.media_source(); media != nullptr) {
                     const NodeId decoder_id = node_id(scope, clip.id, "decoder", 0);
-                    auto decoder = std::make_shared<DecoderNode>(decoder_id, *media, root_desc);
+                    auto decoder = std::make_shared<DecoderNode>(decoder_id, *media, root_desc,
+                                                                  state.options.media_root);
                     base::Status decoder_status = add_node(state, depth, decoder);
                     if (!decoder_status.ok()) {
                         return decoder_status;
@@ -263,8 +264,14 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                     continue;
                 }
                 const NodeId effect_id = node_id(scope, clip.id, "effect", effect_index);
-                auto effect_node = std::make_shared<EffectNode>(
-                    effect_id, effect, clip.timeline_range, target_desc, mapper);
+                std::shared_ptr<INode> effect_node;
+                if (effect.type == EffectType::Sticker) {
+                    effect_node = std::make_shared<StickerNode>(
+                        effect_id, effect, clip.timeline_range, target_desc, mapper);
+                } else {
+                    effect_node = std::make_shared<EffectNode>(
+                        effect_id, effect, clip.timeline_range, target_desc, mapper);
+                }
                 base::Status status = add_node(state, depth, effect_node);
                 if (!status.ok()) {
                     return status;

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 
 #include "graph/node.h"
+#include "media/video_codec.h"
 #include "schedule/playback_clock.h"
 #include "timeline/timeline.h"
 
@@ -18,6 +20,10 @@ struct RenderRequest {
     FrameNumber prefetch_frames{4};
     ProgressCallback on_progress{};
     std::shared_ptr<FrameSink> sink{};
+    std::filesystem::path encode_output_path{};
+    VideoEncodeOptions encode_options{};
+    std::filesystem::path media_root{};
+    std::uint64_t request_generation{0};
 };
 
 struct PlaybackContext {

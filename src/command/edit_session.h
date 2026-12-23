@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "command/edit_command.h"
@@ -17,9 +18,8 @@ public:
 
     explicit EditSession(Timeline timeline = {}, std::shared_ptr<TimelineStore> store = {});
 
-    base::Status apply(const EditCommand& command);
-
-    void begin_transaction();
+    base::Status apply(const PrimitiveEditCommand& command, std::string label = {});
+    void begin_transaction(const std::string& label = {});
     base::Status commit_transaction();
     void rollback_transaction();
 
@@ -54,6 +54,14 @@ public:
         return redo_stack_.size();
     }
 
+    [[nodiscard]] std::string undo_label() const {
+        return undo_stack_.empty() ? std::string{} : undo_stack_.back().label;
+    }
+
+    [[nodiscard]] std::string redo_label() const {
+        return redo_stack_.empty() ? std::string{} : redo_stack_.back().label;
+    }
+
     [[nodiscard]] const Timeline& timeline() const noexcept {
         return timeline_;
     }
@@ -67,16 +75,17 @@ public:
 
 private:
     struct HistoryEntry {
-        std::vector<EditCommand> forward{};
-        std::vector<EditCommand> inverse{};
+        std::string label{};
+        std::vector<PrimitiveEditCommand> forward{};
+        std::vector<PrimitiveEditCommand> inverse{};
     };
 
-    base::Result<std::vector<EditCommand>> normalize(const Timeline& timeline,
-                                                     const EditCommand& command) const;
-    base::Result<EditCommand> execute_primitive(Timeline& timeline,
-                                                const EditCommand& command) const;
-    base::Result<std::vector<EditCommand>> execute_sequence(
-        Timeline& timeline, const std::vector<EditCommand>& commands) const;
+    base::Result<std::vector<PrimitiveEditCommand>> normalize(const Timeline& timeline,
+                                                     const PrimitiveEditCommand& command) const;
+    base::Result<PrimitiveEditCommand> execute_primitive(Timeline& timeline,
+                                                const PrimitiveEditCommand& command) const;
+    base::Result<std::vector<PrimitiveEditCommand>> execute_sequence(
+        Timeline& timeline, const std::vector<PrimitiveEditCommand>& commands) const;
     base::Status commit_and_publish();
     base::Status persist(const Timeline& timeline);
     void publish();
@@ -92,6 +101,7 @@ private:
 
     int transaction_depth_{0};
     bool dirty_{false};
+    std::string transaction_label_{};
     Timeline transaction_start_{};
     HistoryEntry transaction_entry_{};
 };

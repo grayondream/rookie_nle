@@ -8,6 +8,7 @@
 namespace rookie::nle {
 
 using FrameNumber = std::int64_t;
+using TimelineVersion = std::uint64_t;
 
 struct FrameRange {
     FrameNumber start{0};

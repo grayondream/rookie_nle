@@ -9,3 +9,4 @@
 #include "graph/encoder_node.h"
 #include "graph/node_utils.h"
 #include "graph/output_node.h"
+#include "graph/sticker_node.h"

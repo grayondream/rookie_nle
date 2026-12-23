@@ -155,6 +155,43 @@ TEST(GraphBuilderTest, InsertsDecoderNodeAndOptionalEncoderNode) {
     EXPECT_TRUE(encoded.value()->validate().ok());
 }
 
+TEST(GraphBuilderTest, IgnoresAudioTracksInVideoGraph) {
+    Timeline timeline = make_timeline();
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(video).ok());
+    const Clip video_clip = make_clip(0, 10);
+    ASSERT_TRUE(timeline.add_clip(video.id, video_clip).ok());
+
+    Track audio;
+    audio.id = generate_uuid_v7();
+    audio.kind = TrackKind::Audio;
+    ASSERT_TRUE(timeline.add_track(audio).ok());
+    ASSERT_TRUE(timeline.add_clip(audio.id, make_clip(0, 10)).ok());
+
+    GraphBuilder builder;
+    auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    int video_sources = 0;
+    int audio_sources = 0;
+    for (const auto& [id, node] : built.value()->nodes()) {
+        (void)id;
+        if (node->type() != NodeType::ClipSource) {
+            continue;
+        }
+        const auto source = std::dynamic_pointer_cast<ClipSourceNode>(node);
+        ASSERT_NE(source, nullptr);
+        if (source->clip().id == video_clip.id) {
+            ++video_sources;
+        } else {
+            ++audio_sources;
+        }
+    }
+    EXPECT_EQ(video_sources, 1);
+    EXPECT_EQ(audio_sources, 0);
+}
+
 TEST(GraphBuilderTest, SkipsDisabledTrack) {
     Timeline timeline = make_timeline();
     Track track;

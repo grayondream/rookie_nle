@@ -8,7 +8,7 @@
 
 namespace rookie::nle {
 
-enum class EditCommandKind {
+enum class PrimitiveEditCommandKind {
     AddClip,
     RemoveClip,
     MoveClip,
@@ -18,19 +18,34 @@ enum class EditCommandKind {
     AddTrack,
     RemoveTrack,
     SetTrackEnabled,
+    SetTrackLocked,
+    SetTrackMuted,
+    SetTrackSolo,
+    SetTrackName,
+    SetTrackLayer,
+    SetClipName,
     AddEffect,
     RemoveEffect,
     SetEffectParam,
+    SetEffectKeyframe,
+    RemoveEffectKeyframe,
     AddTransition,
     RemoveTransition,
+    SetTransitionParam,
+    RemoveTransitionParam,
+    SetProjectFrameRate,
+    SetProjectName,
+    SetProjectResolution,
+    SetProjectAudioSampleRate,
 };
 
-struct EditCommand {
-    using Kind = EditCommandKind;
+struct PrimitiveEditCommand {
+    using Kind = PrimitiveEditCommandKind;
 
-    EditCommandKind kind{EditCommandKind::AddClip};
+    PrimitiveEditCommandKind kind{PrimitiveEditCommandKind::AddClip};
     UUID128 target{};
     UUID128 parent{};
+    UUID128 split_right_id{};
     Clip clip{};
     Track track{};
     Effect effect{};
@@ -40,24 +55,57 @@ struct EditCommand {
     FrameNumber frame{0};
     std::string param_name{};
     std::optional<ParamValue> value{};
+    std::string text{};
+    std::vector<Keyframe> keyframes{};
+    Rational rate{30, 1};
+    Resolution resolution{1920, 1080};
+    int index{0};
     bool enabled{true};
+    bool locked{false};
+    bool muted{false};
+    bool solo{false};
 };
 
-[[nodiscard]] EditCommand make_add_track(Track track);
-[[nodiscard]] EditCommand make_remove_track(TrackId track_id);
-[[nodiscard]] EditCommand make_set_track_enabled(TrackId track_id, bool enabled);
-[[nodiscard]] EditCommand make_add_clip(TrackId track_id, Clip clip);
-[[nodiscard]] EditCommand make_remove_clip(ClipId clip_id);
-[[nodiscard]] EditCommand make_move_clip(ClipId clip_id, FrameNumber new_start);
-[[nodiscard]] EditCommand make_trim_clip(ClipId clip_id, FrameRange timeline_range,
-                                         FrameRange source_range);
-[[nodiscard]] EditCommand make_replace_clip(Clip clip);
-[[nodiscard]] EditCommand make_split_clip(ClipId clip_id, FrameNumber frame);
-[[nodiscard]] EditCommand make_add_effect(ClipId clip_id, Effect effect);
-[[nodiscard]] EditCommand make_remove_effect(ClipId clip_id, EffectId effect_id);
-[[nodiscard]] EditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id,
-                                                std::string name, ParamValue value);
-[[nodiscard]] EditCommand make_add_transition(ClipId clip_id, Transition transition);
-[[nodiscard]] EditCommand make_remove_transition(ClipId clip_id, TransitionId transition_id);
+[[nodiscard]] PrimitiveEditCommand make_add_track(Track track);
+[[nodiscard]] PrimitiveEditCommand make_remove_track(TrackId track_id);
+[[nodiscard]] PrimitiveEditCommand make_set_track_enabled(TrackId track_id, bool enabled);
+[[nodiscard]] PrimitiveEditCommand make_set_track_locked(TrackId track_id, bool locked);
+[[nodiscard]] PrimitiveEditCommand make_set_track_muted(TrackId track_id, bool muted);
+[[nodiscard]] PrimitiveEditCommand make_set_track_solo(TrackId track_id, bool solo);
+[[nodiscard]] PrimitiveEditCommand make_set_track_name(TrackId track_id, std::string name);
+[[nodiscard]] PrimitiveEditCommand make_set_track_layer(TrackId track_id, int layer);
+[[nodiscard]] PrimitiveEditCommand make_add_clip(TrackId track_id, Clip clip);
+[[nodiscard]] PrimitiveEditCommand make_remove_clip(ClipId clip_id);
+[[nodiscard]] PrimitiveEditCommand make_move_clip(ClipId clip_id, FrameNumber new_start);
+[[nodiscard]] PrimitiveEditCommand make_trim_clip(ClipId clip_id, FrameRange timeline_range,
+                                                  FrameRange source_range);
+[[nodiscard]] PrimitiveEditCommand make_replace_clip(Clip clip);
+[[nodiscard]] PrimitiveEditCommand make_split_clip(ClipId clip_id, FrameNumber frame);
+[[nodiscard]] PrimitiveEditCommand make_split_clip_with_id(ClipId clip_id, FrameNumber frame,
+                                                           ClipId right_id);
+[[nodiscard]] PrimitiveEditCommand make_set_clip_name(ClipId clip_id, std::string name);
+[[nodiscard]] PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect);
+[[nodiscard]] PrimitiveEditCommand make_remove_effect(ClipId clip_id, EffectId effect_id);
+[[nodiscard]] PrimitiveEditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id,
+                                                          std::string name, ParamValue value);
+[[nodiscard]] PrimitiveEditCommand make_set_effect_keyframe(ClipId clip_id, EffectId effect_id,
+                                                             std::string name,
+                                                             std::vector<Keyframe> keyframes);
+[[nodiscard]] PrimitiveEditCommand make_remove_effect_keyframe(ClipId clip_id,
+                                                                EffectId effect_id,
+                                                                std::string name);
+[[nodiscard]] PrimitiveEditCommand make_add_transition(ClipId clip_id, Transition transition);
+[[nodiscard]] PrimitiveEditCommand make_remove_transition(ClipId clip_id,
+                                                           TransitionId transition_id);
+[[nodiscard]] PrimitiveEditCommand make_set_transition_param(ClipId clip_id,
+                                                             TransitionId transition_id,
+                                                             std::string name, ParamValue value);
+[[nodiscard]] PrimitiveEditCommand make_remove_transition_param(ClipId clip_id,
+                                                                TransitionId transition_id,
+                                                                std::string name);
+[[nodiscard]] PrimitiveEditCommand make_set_project_frame_rate(Rational rate);
+[[nodiscard]] PrimitiveEditCommand make_set_project_name(std::string name);
+[[nodiscard]] PrimitiveEditCommand make_set_project_resolution(Resolution resolution);
+[[nodiscard]] PrimitiveEditCommand make_set_project_audio_sample_rate(int sample_rate);
 
 }  // namespace rookie::nle

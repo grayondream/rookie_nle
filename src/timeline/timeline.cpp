@@ -143,6 +143,12 @@ base::Status Timeline::validate() const {
     if (!project_frame_rate.valid() || project_frame_rate.num == 0) {
         return invalid("project frame rate is invalid");
     }
+    if (!resolution.valid()) {
+        return invalid("project resolution is invalid");
+    }
+    if (audio_sample_rate <= 0) {
+        return invalid("audio sample rate is invalid");
+    }
     for (const Track& track : tracks) {
         if (track.id.is_nil()) {
             return invalid("track id is nil");

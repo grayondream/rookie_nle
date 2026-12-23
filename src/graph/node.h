@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/frame_data.h"
 #include "core/signature.h"
 #include "error/result.h"
 #include "graph/gpu_work.h"
@@ -21,6 +22,7 @@ enum class NodeType {
     Decoder,
     Encoder,
     Effect,
+    Sticker,
     Composite,
     Convert,
     Output,
@@ -58,15 +60,6 @@ struct RenderReport {
     std::vector<RenderError> errors{};
 };
 
-enum class ProgressState {
-    Queued,
-    Running,
-    Paused,
-    Completed,
-    Cancelled,
-    Failed,
-};
-
 struct Progress {
     ProgressState state{ProgressState::Running};
     FrameNumber frame{0};
@@ -75,16 +68,6 @@ struct Progress {
 };
 
 using ProgressCallback = std::function<void(const Progress&)>;
-
-struct FrameData {
-    PortDesc desc{};
-    std::vector<std::uint8_t> bytes{};
-    FrameNumber source_frame{0};
-    bool transparent{false};
-    ContentSignature content_signature{};
-
-    bool operator==(const FrameData&) const noexcept = default;
-};
 
 class FrameSink {
 public:

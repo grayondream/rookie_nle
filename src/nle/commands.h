@@ -1,0 +1,255 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "nle/types.h"
+
+namespace rookie::nle {
+
+struct AddTrackCommand {
+    TrackKind kind{TrackKind::Video};
+    int layer{0};
+    std::string name{};
+
+    bool operator==(const AddTrackCommand&) const noexcept = default;
+};
+
+struct RemoveTrackCommand {
+    TrackId track{};
+
+    bool operator==(const RemoveTrackCommand&) const noexcept = default;
+};
+
+struct MoveTrackCommand {
+    TrackId track{};
+    int index{0};
+
+    bool operator==(const MoveTrackCommand&) const noexcept = default;
+};
+
+struct SetTrackEnabledCommand {
+    TrackId track{};
+    bool enabled{true};
+
+    bool operator==(const SetTrackEnabledCommand&) const noexcept = default;
+};
+
+struct SetTrackLockedCommand {
+    TrackId track{};
+    bool locked{false};
+
+    bool operator==(const SetTrackLockedCommand&) const noexcept = default;
+};
+
+struct SetTrackMutedCommand {
+    TrackId track{};
+    bool muted{false};
+
+    bool operator==(const SetTrackMutedCommand&) const noexcept = default;
+};
+
+struct SetTrackSoloCommand {
+    TrackId track{};
+    bool solo{false};
+
+    bool operator==(const SetTrackSoloCommand&) const noexcept = default;
+};
+
+struct RenameTrackCommand {
+    TrackId track{};
+    std::string name{};
+
+    bool operator==(const RenameTrackCommand&) const noexcept = default;
+};
+
+struct InsertClipCommand {
+    TrackId track{};
+    MediaId media{};
+    std::optional<TimelineId> nested_timeline{};
+    FrameRange timeline_range{};
+    FrameRange source_range{};
+    Rational speed{1, 1};
+    std::string name{};
+
+    bool operator==(const InsertClipCommand&) const noexcept = default;
+};
+
+struct RemoveClipCommand {
+    ClipId clip{};
+    bool ripple{false};
+
+    bool operator==(const RemoveClipCommand&) const noexcept = default;
+};
+
+struct MoveClipCommand {
+    ClipId clip{};
+    FrameNumber start{0};
+
+    bool operator==(const MoveClipCommand&) const noexcept = default;
+};
+
+struct TrimClipCommand {
+    ClipId clip{};
+    FrameRange timeline_range{};
+    FrameRange source_range{};
+
+    bool operator==(const TrimClipCommand&) const noexcept = default;
+};
+
+struct SplitClipCommand {
+    ClipId clip{};
+    FrameNumber frame{0};
+
+    bool operator==(const SplitClipCommand&) const noexcept = default;
+};
+
+struct SetClipNameCommand {
+    ClipId clip{};
+    std::string name{};
+
+    bool operator==(const SetClipNameCommand&) const noexcept = default;
+};
+
+struct SetClipSpeedCommand {
+    ClipId clip{};
+    Rational speed{1, 1};
+
+    bool operator==(const SetClipSpeedCommand&) const noexcept = default;
+};
+
+struct ReplaceClipSourceCommand {
+    ClipId clip{};
+    MediaId media{};
+    std::optional<TimelineId> nested_timeline{};
+    FrameRange source_range{};
+
+    bool operator==(const ReplaceClipSourceCommand&) const noexcept = default;
+};
+
+struct AddEffectCommand {
+    ClipId clip{};
+    EffectType type{EffectType::Brightness};
+    std::map<std::string, ParamValue> params{};
+    FrameRange active_range{};
+
+    bool operator==(const AddEffectCommand&) const noexcept = default;
+};
+
+struct RemoveEffectCommand {
+    ClipId clip{};
+    EffectId effect{};
+
+    bool operator==(const RemoveEffectCommand&) const noexcept = default;
+};
+
+struct SetEffectParamCommand {
+    ClipId clip{};
+    EffectId effect{};
+    std::string param{};
+    ParamValue value{std::int64_t{0}};
+
+    bool operator==(const SetEffectParamCommand&) const noexcept = default;
+};
+
+struct SetEffectKeyframeCommand {
+    ClipId clip{};
+    EffectId effect{};
+    std::string param{};
+    std::vector<KeyframeSnapshot> keyframes{};
+
+    bool operator==(const SetEffectKeyframeCommand&) const noexcept = default;
+};
+
+struct RemoveEffectKeyframeCommand {
+    ClipId clip{};
+    EffectId effect{};
+    std::string param{};
+
+    bool operator==(const RemoveEffectKeyframeCommand&) const noexcept = default;
+};
+
+struct ReorderEffectCommand {
+    ClipId clip{};
+    EffectId effect{};
+    int index{0};
+
+    bool operator==(const ReorderEffectCommand&) const noexcept = default;
+};
+
+struct SetEffectActiveRangeCommand {
+    ClipId clip{};
+    EffectId effect{};
+    FrameRange active_range{};
+
+    bool operator==(const SetEffectActiveRangeCommand&) const noexcept = default;
+};
+
+struct AddTransitionCommand {
+    ClipId clip{};
+    Boundary boundary{Boundary::Out};
+    TransKind kind{TransKind::CrossDissolve};
+    FrameNumber duration{0};
+    std::map<std::string, ParamValue> params{};
+
+    bool operator==(const AddTransitionCommand&) const noexcept = default;
+};
+
+struct RemoveTransitionCommand {
+    ClipId clip{};
+    TransitionId transition{};
+
+    bool operator==(const RemoveTransitionCommand&) const noexcept = default;
+};
+
+struct SetTransitionParamCommand {
+    ClipId clip{};
+    TransitionId transition{};
+    std::string param{};
+    ParamValue value{std::int64_t{0}};
+
+    bool operator==(const SetTransitionParamCommand&) const noexcept = default;
+};
+
+struct SetProjectSettingsCommand {
+    ProjectSettings settings{};
+
+    bool operator==(const SetProjectSettingsCommand&) const noexcept = default;
+};
+
+using EditCommand = std::variant<
+    AddTrackCommand,
+    RemoveTrackCommand,
+    MoveTrackCommand,
+    SetTrackEnabledCommand,
+    SetTrackLockedCommand,
+    SetTrackMutedCommand,
+    SetTrackSoloCommand,
+    RenameTrackCommand,
+    InsertClipCommand,
+    RemoveClipCommand,
+    MoveClipCommand,
+    TrimClipCommand,
+    SplitClipCommand,
+    SetClipNameCommand,
+    SetClipSpeedCommand,
+    ReplaceClipSourceCommand,
+    AddEffectCommand,
+    RemoveEffectCommand,
+    SetEffectParamCommand,
+    SetEffectKeyframeCommand,
+    RemoveEffectKeyframeCommand,
+    ReorderEffectCommand,
+    SetEffectActiveRangeCommand,
+    AddTransitionCommand,
+    RemoveTransitionCommand,
+    SetTransitionParamCommand,
+    SetProjectSettingsCommand>;
+
+[[nodiscard]] std::string command_label(const EditCommand& command);
+
+}  // namespace rookie::nle

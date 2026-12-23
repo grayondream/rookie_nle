@@ -26,7 +26,8 @@ struct PlanKeyHash {
 
 class PlanCompiler {
 public:
-    explicit PlanCompiler(GraphBuilderOptions options = {}) : builder_(std::move(options)) {}
+    explicit PlanCompiler(GraphBuilderOptions options = {})
+        : builder_(options), options_(std::move(options)) {}
 
     [[nodiscard]] base::Result<ExecutionPlan> compile(const Timeline& timeline,
                                                       const FrameRange& range,
@@ -34,11 +35,16 @@ public:
     [[nodiscard]] base::Result<std::shared_ptr<const ExecutionPlan>> compile_cached(
         const Timeline& timeline, const FrameRange& range, const OutputSpec& spec) const;
 
+    [[nodiscard]] const GraphBuilderOptions& builder_options() const noexcept {
+        return options_;
+    }
+
     void clear_cache() const;
     void invalidate_version(TimelineVersion version) const;
 
 private:
     GraphBuilder builder_{};
+    GraphBuilderOptions options_{};
     mutable std::mutex cache_mutex_{};
     mutable std::unordered_map<PlanKey, std::shared_ptr<const ExecutionPlan>, PlanKeyHash>
         cache_{};

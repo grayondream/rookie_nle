@@ -1,7 +1,9 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
+#include "algorithm/backend_kind.h"
 #include "graph/node.h"
 #include "timeline/effect.h"
 #include "timeline/frame_mapping.h"
@@ -27,7 +29,9 @@ struct CompositeTransition {
 
 class CompositeNode : public NodeBase {
 public:
-    CompositeNode(NodeId id, PortDesc output_desc, FrameMapper mapper, int input_count);
+    CompositeNode(NodeId id, PortDesc output_desc, FrameMapper mapper, int input_count,
+                  AlgorithmBackendKind backend_kind = AlgorithmBackendKind::Auto);
+    ~CompositeNode() override;
 
     void set_layer(int port, CompositeLayer layer);
     void add_transition(CompositeTransition transition);
@@ -55,11 +59,14 @@ public:
     [[nodiscard]] ContentSignature content_signature() const override;
 
 private:
+    struct Runtime;
     PortDesc output_desc_{};
     FrameMapper mapper_{};
     std::vector<CompositeLayer> layers_{};
     std::vector<CompositeTransition> transitions_{};
     bool layer_stack_{false};
+    AlgorithmBackendKind backend_kind_{AlgorithmBackendKind::Auto};
+    std::unique_ptr<Runtime> runtime_{};
 };
 
 }  // namespace rookie::nle

@@ -27,11 +27,11 @@ xmake build rookie_nle
 xmake install -o <prefix> rookie_nle
 ```
 
-安装产物包含 `include/rookie_nle/` 下的模块化公开头与 `libs/librookie_nle.so`（及其运行时依赖库）；入口为 `include/rookie_nle/nle.h`，内部 `sqlite_api.h` 不安装。安装时会把项目内头文件引用改写为 `rookie_nle/...`，消费者使用 `<prefix>/include` 作为 include root。
+安装产物包含 `include/rookie_nle/` 下的应用级公开头、公共值类型头与 `libs/librookie_nle.so`（及其运行时依赖库）；入口为 `include/rookie_nle/nle.h`。安装采用 allowlist：只安装 `nle.h`、`nle/{types,commands,services,session}.h`、`core/*` 公共值类型和 `base/error/{status,result}.h`；内部 graph/schedule/persist/编解码后端/节点/操作图头文件不安装。安装时会把项目内头文件引用改写为 `rookie_nle/...`，消费者使用 `<prefix>/include` 作为 include root。
 
 ## 公开接口
 
-仓库内入口为 `src/nle/nle.h`（源码 include root 为 `src/`）：
+仓库内应用级入口为 `src/nle/nle.h`（源码 include root 为 `src/`）：
 
 ```cpp
 #include "nle/nle.h"
@@ -43,8 +43,12 @@ xmake install -o <prefix> rookie_nle
 #include "rookie_nle/nle.h"
 ```
 
-核心链路：`EditSession` 应用命令并发布不可变 `Timeline` 快照；`PlanCompiler` 按 `(version, range, output_spec)` 裁剪编译 `ExecutionPlan`；`RenderGraph` 从计划或手动声明编译 pass 顺序、资源 barrier、pass 裁剪与瞬时资源别名；`RenderScheduler` 消费 `RenderRequest` 并经 `RenderHandle` 推进 Preview/Export。依赖 `rookie_base`、`rookie_rhi`、`rookie_infer` 均为锁定提交的 submodule。
+应用层通过 `NleSession::open` 打开工程，经 `ProjectService`、`MediaService`、`TimelineService`、`EditService`、`PlaybackService`、`ExportService`、`EventService` 使用只读快照、强类型命令、事务/预览事务、素材库、预览帧、导出任务和版本化事件。公开类型均为值对象，不暴露节点、调度器、RenderGraph、FFmpeg/RHI/infer 或 SQLite 类型。
 
-媒体编解码：`xmake` 自动引入 FFmpeg 7.1（静态链入 `rookie_nle`，公开头不暴露 FFmpeg 类型）。编解码分为两层：能力层 `VideoDecoder` / `VideoEncoder` 通过 `VideoDecodeOptions::backend` / `VideoEncodeOptions::backend`（默认 `Auto`，当前解析为 `FFmpeg`）选择并调用后端；后端层由 `VideoDecoderBackend` / `VideoEncoderBackend` 定义接口，`FFmpegVideoDecoder` / `FFmpegVideoEncoder` 直接封装 FFmpeg 会话。后续 `VideoToolbox` 或其他硬件/RHI 能力可通过 `register_video_decoder_backend` / `register_video_encoder_backend` 注册同一接口实现。当前支持 RGBA8 视频解码（顺序 / seek）与编码（默认 `mpeg4` / MP4）；渲染图通过独立节点类型执行编解码：`DecoderNode`（`NodeType::Decoder`）由 `GraphBuilder` 接在 `ClipSourceNode` 后读取真实媒体帧，离线或不可解码占位路径回退到源节点的确定性合成帧；`EncoderNode`（`NodeType::Encoder`）作为输出前的编码节点，可通过 `GraphBuilderOptions::encode_output_path` 接入导出链路并透传帧给 `OutputNode`。
+内部执行链路：编辑命令是同步领域事务（版本递增、撤销重做、不可变快照）；媒体探测/导入、工程保存、预览与导出等耗时操作构造统一操作节点图/渲染图，提交同一 `RenderScheduler` 执行，进度与完成结果通过事件返回 UI 线程。底层 `EditSession`、`PlanCompiler`、`EditGraph`、`RenderGraph`、`RenderScheduler` 等仍留在源码树内部作为引擎实现。依赖 `rookie_base`、`rookie_rhi`、`rookie_infer` 均为锁定提交的 submodule。
+
+媒体编解码：`xmake` 自动引入 FFmpeg 7.1（静态链入 `rookie_nle`，公开头不暴露 FFmpeg 类型）。编解码分为两层：能力层 `VideoDecoder` / `VideoEncoder` 通过 `VideoDecodeOptions::backend` / `VideoEncodeOptions::backend`（默认 `Auto`，当前解析为 `FFmpeg`）选择并调用后端；后端层由 `VideoDecoderBackend` / `VideoEncoderBackend` 定义接口，`FFmpegVideoDecoder` / `FFmpegVideoEncoder` 直接封装 FFmpeg 会话。后续 `VideoToolbox` 或其他硬件/RHI 能力可通过注册接口实现。当前支持 RGBA8 视频解码（顺序 / seek）与编码（默认 `mpeg4` / MP4）；渲染图通过独立节点执行编解码：`DecoderNode` 由 `GraphBuilder` 接在 `ClipSourceNode` 后读取真实媒体帧，离线或不可解码占位路径回退到源节点的确定性合成帧；`EncoderNode` 作为输出前编码节点接入导出链路。
+
+算法能力/后端分层：节点只做调度与图语义适配；`ImageEffect`、`Compositor`、`TransitionRenderer`、`MotionTracker`、`StickerRenderer` 等能力接口通过注册表选择独立后端实现（当前提供 CPU 后端，支持注册 GPU/推理/第三方后端）。`EffectNode`、`CompositeNode`、`StickerNode` 与 `MotionTrackNode` 只调用能力接口；现有 `VideoDecoder`/`VideoEncoder` 与后端注册表采用同一模式。
 
 设计说明与已知下层缺口见 `docs/design/`。

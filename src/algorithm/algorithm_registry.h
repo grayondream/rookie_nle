@@ -1,0 +1,23 @@
+#pragma once
+
+#include <vector>
+
+#include "error/result.h"
+#include "nle/types.h"
+#include "timeline/effect.h"
+
+namespace rookie::nle {
+
+[[nodiscard]] std::vector<EffectDescriptor> effect_catalog();
+[[nodiscard]] std::vector<TransitionDescriptor> transition_catalog();
+
+[[nodiscard]] base::Result<EffectDescriptor> effect_descriptor(EffectType type);
+[[nodiscard]] base::Result<TransitionDescriptor> transition_descriptor(TransKind kind);
+
+[[nodiscard]] base::Result<Effect> make_default_effect(EffectType type, EffectId id,
+                                                       FrameRange active_range = {});
+[[nodiscard]] base::Result<Transition> make_default_transition(TransKind kind, TransitionId id,
+                                                               Boundary boundary,
+                                                               FrameNumber duration);
+
+}  // namespace rookie::nle

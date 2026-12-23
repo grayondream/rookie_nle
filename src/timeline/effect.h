@@ -3,33 +3,14 @@
 #include <cstdint>
 #include <map>
 #include <string>
-#include <variant>
 #include <vector>
 
+#include "core/effect_value.h"
 #include "core/frame.h"
 #include "core/signature.h"
 #include "core/uuid.h"
 
 namespace rookie::nle {
-
-enum class EffectType {
-    Blur,
-    Brightness,
-    Contrast,
-    Saturation,
-    Invert,
-    ColorConvert,
-    Scale,
-    ModelSegmentation,
-    ModelGeneric,
-    Custom,
-};
-
-enum class InterpType {
-    Linear,
-    Step,
-    Bezier,
-};
 
 struct Keyframe {
     FrameNumber time{0};
@@ -47,8 +28,6 @@ struct KeyframeTrack {
 
     bool operator==(const KeyframeTrack&) const noexcept = default;
 };
-
-using ParamValue = std::variant<std::int64_t, float, bool, std::string>;
 
 struct ParamSet {
     std::map<std::string, ParamValue> constants{};
@@ -81,18 +60,6 @@ struct Effect {
     }
 
     bool operator==(const Effect&) const noexcept = default;
-};
-
-enum class Boundary {
-    In,
-    Out,
-};
-
-enum class TransKind {
-    CrossDissolve,
-    Wipe,
-    DipToBlack,
-    Custom,
 };
 
 struct Transition {

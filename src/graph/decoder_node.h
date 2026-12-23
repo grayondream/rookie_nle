@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 
 #include "graph/node.h"
@@ -8,7 +9,8 @@ namespace rookie::nle {
 
 class DecoderNode : public NodeBase {
 public:
-    DecoderNode(NodeId id, MediaRef media, PortDesc output_desc);
+    DecoderNode(NodeId id, MediaRef media, PortDesc output_desc,
+                std::filesystem::path media_root = {});
     ~DecoderNode() override;
 
     [[nodiscard]] NodeType type() const override {
@@ -28,6 +30,7 @@ private:
     struct Runtime;
     MediaRef media_{};
     PortDesc output_desc_{};
+    std::filesystem::path media_root_{};
     std::unique_ptr<Runtime> runtime_{};
 };
 

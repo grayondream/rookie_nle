@@ -22,6 +22,7 @@ struct GraphBuilderOptions {
     std::function<const Timeline*(TimelineId)> nested_resolver{};
     std::filesystem::path encode_output_path{};
     VideoEncodeOptions encode_options{};
+    std::filesystem::path media_root{};
 };
 
 class GraphBuilder {
