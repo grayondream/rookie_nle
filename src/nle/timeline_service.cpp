@@ -1,13 +1,18 @@
 #include "nle/services.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "algorithm/algorithm_registry.h"
+#include "graph/graph_builder.h"
+#include "graph/nodes.h"
 #include "nle/session_impl.h"
+#include "ops/audio_playback_node.h"
 
 namespace rookie::nle {
 namespace {
@@ -364,6 +369,369 @@ FrameComposition build_frame_composition(const Timeline& timeline, FrameNumber f
     return composition;
 }
 
+std::string filename_of(std::string_view path) {
+    if (path.empty()) {
+        return {};
+    }
+    const std::filesystem::path file_path(path);
+    return file_path.filename().string();
+}
+
+std::string describe_resolution(const Resolution& resolution) {
+    if (!resolution.valid()) {
+        return "unset";
+    }
+    return std::to_string(resolution.width) + "x" + std::to_string(resolution.height);
+}
+
+std::string describe_rational(const Rational& rate) {
+    if (!rate.valid() || rate.num <= 0 || rate.den <= 0) {
+        return "?";
+    }
+    return std::to_string(rate.num) + "/" + std::to_string(rate.den);
+}
+
+std::string describe_pixel_format(PixelFormat format) {
+    switch (format) {
+        case PixelFormat::Unknown:
+            return "Unknown";
+        case PixelFormat::RGBA8Unorm:
+            return "RGBA8";
+        case PixelFormat::RGBA16Float:
+            return "RGBA16F";
+        case PixelFormat::NV12:
+            return "NV12";
+        case PixelFormat::YUV420P:
+            return "YUV420P";
+        case PixelFormat::Float32:
+            return "F32";
+    }
+    return "Unknown";
+}
+
+std::string describe_port(const PortDesc& desc) {
+    return describe_resolution(desc.resolution) + " " + describe_pixel_format(desc.format) +
+           " @" + describe_rational(desc.timebase.rate);
+}
+
+std::string video_node_kind(NodeType type) {
+    switch (type) {
+        case NodeType::ClipSource:
+            return "clip_source";
+        case NodeType::Decoder:
+            return "decoder";
+        case NodeType::Encoder:
+            return "encoder";
+        case NodeType::Effect:
+            return "effect";
+        case NodeType::Sticker:
+            return "sticker";
+        case NodeType::Composite:
+            return "composite";
+        case NodeType::Convert:
+            return "convert";
+        case NodeType::Output:
+            return "output";
+    }
+    return "unknown";
+}
+
+std::pair<std::string, std::string> describe_video_node(const INode& node) {
+    if (const auto* source = dynamic_cast<const ClipSourceNode*>(&node)) {
+        std::string name = source->clip().name;
+        if (name.empty()) {
+            if (const MediaRef* media = source->clip().media_source()) {
+                name = filename_of(media->path);
+            } else if (source->clip().nested_source() != nullptr) {
+                name = "Nested Timeline";
+            }
+        }
+        if (name.empty()) {
+            name = "Clip";
+        }
+        return {"Clip Source", name};
+    }
+    if (const auto* decoder = dynamic_cast<const DecoderNode*>(&node)) {
+        return {"Video Decoder", filename_of(decoder->media().path) + " -> " +
+                                    describe_port(decoder->output_desc(0))};
+    }
+    if (const auto* effect = dynamic_cast<const EffectNode*>(&node)) {
+        return {effect_name(effect->effect().type), "algorithm effect layer"};
+    }
+    if (const auto* sticker = dynamic_cast<const StickerNode*>(&node)) {
+        return {effect_name(sticker->effect().type), "sticker layer"};
+    }
+    if (const auto* composite = dynamic_cast<const CompositeNode*>(&node)) {
+        const std::string detail =
+            "inputs " + std::to_string(composite->input_count()) + " · transitions " +
+            std::to_string(composite->transitions().size());
+        return {composite->is_layer_stack() ? "Final Composite" : "Track Composite", detail};
+    }
+    if (const auto* convert = dynamic_cast<const ConvertNode*>(&node)) {
+        std::string reason = "Combined";
+        switch (convert->reason()) {
+            case ConvertReason::Format:
+                reason = "Format";
+                break;
+            case ConvertReason::Scale:
+                reason = "Scale";
+                break;
+            case ConvertReason::Timebase:
+                reason = "Timebase";
+                break;
+            case ConvertReason::Combined:
+                reason = "Combined";
+                break;
+        }
+        return {"Convert (" + reason + ")", describe_port(convert->output_desc(0))};
+    }
+    if (const auto* encoder = dynamic_cast<const EncoderNode*>(&node)) {
+        return {"Encoder", filename_of(encoder->output_path().string())};
+    }
+    if (dynamic_cast<const OutputNode*>(&node) != nullptr) {
+        const PortDesc desc = node.output_count() > 0 ? node.output_desc(0) : PortDesc{};
+        return {"Output", describe_port(desc)};
+    }
+    return {"Node", "unknown"};
+}
+
+std::string work_kind_name(GpuWorkKind kind) {
+    switch (kind) {
+        case GpuWorkKind::Compute:
+            return "compute";
+        case GpuWorkKind::Render:
+            return "render";
+        case GpuWorkKind::Copy:
+            return "copy";
+        case GpuWorkKind::DecodeUpload:
+            return "decode_upload";
+        case GpuWorkKind::EncodeReadback:
+            return "encode_readback";
+    }
+    return "unknown";
+}
+
+std::vector<std::string> resources_for_mask(std::uint64_t mask) {
+    std::vector<std::string> resources;
+    if ((mask & static_cast<std::uint64_t>(OperationResource::Cpu)) != 0) {
+        resources.emplace_back("cpu");
+    }
+    if ((mask & static_cast<std::uint64_t>(OperationResource::Gpu)) != 0) {
+        resources.emplace_back("gpu");
+    }
+    if ((mask & static_cast<std::uint64_t>(OperationResource::Decoder)) != 0) {
+        resources.emplace_back("decoder");
+    }
+    if ((mask & static_cast<std::uint64_t>(OperationResource::Encoder)) != 0) {
+        resources.emplace_back("encoder");
+    }
+    if ((mask & static_cast<std::uint64_t>(OperationResource::Infer)) != 0) {
+        resources.emplace_back("infer");
+    }
+    if ((mask & static_cast<std::uint64_t>(OperationResource::Io)) != 0) {
+        resources.emplace_back("io");
+    }
+    return resources;
+}
+
+std::string video_input_port_name(const INode& node, int port) {
+    switch (node.type()) {
+        case NodeType::Composite:
+            return "layer " + std::to_string(port);
+        case NodeType::Convert:
+        case NodeType::Decoder:
+            return "source";
+        case NodeType::Output:
+            return "frame";
+        default:
+            return "in " + std::to_string(port);
+    }
+}
+
+std::string video_output_port_name(const INode& node, int port) {
+    (void)port;
+    switch (node.type()) {
+        case NodeType::Output:
+            return "frame";
+        default:
+            return "video";
+    }
+}
+
+PipelinePortSnapshot make_video_port(const INode& node, int port, bool input) {
+    const PortDesc desc = input ? node.input_desc(port) : node.output_desc(port);
+    PipelinePortSnapshot item;
+    item.index = port;
+    item.name = input ? video_input_port_name(node, port)
+                      : video_output_port_name(node, port);
+    item.data_type = "video";
+    item.format = describe_pixel_format(desc.format);
+    item.resolution = desc.resolution;
+    item.frame_rate = desc.timebase.rate;
+    if (input) {
+        const std::vector<ResourceSlot> slots = node.input_slots();
+        if (port >= 0 && static_cast<std::size_t>(port) < slots.size() &&
+            !slots[static_cast<std::size_t>(port)].is_nil()) {
+            const ResourceSlot& slot = slots[static_cast<std::size_t>(port)];
+            item.connected = true;
+            item.connected_node = slot.node.to_string();
+            item.connected_port = slot.port;
+        }
+    }
+    return item;
+}
+
+std::vector<std::string> video_node_resources(const INode& node, const GpuWorkDesc& work) {
+    std::vector<std::string> resources{"cpu"};
+    if (node.type() == NodeType::Decoder) {
+        resources.emplace_back("decoder");
+    } else if (node.type() == NodeType::Encoder) {
+        resources.emplace_back("encoder");
+    }
+    if (work.required_caps != 0) {
+        resources.emplace_back("gpu");
+    }
+    return resources;
+}
+
+void populate_video_node(const INode& node, PipelineNodeSnapshot& item) {
+    item.kind = video_node_kind(node.type());
+    const auto [label, detail] = describe_video_node(node);
+    item.label = label;
+    item.detail = detail;
+    item.lane = "video";
+    item.domain = "render";
+    const GpuWorkDesc work = node.gpu_work();
+    item.work_kind = work_kind_name(work.kind);
+    item.required_caps = work.required_caps;
+    item.resources = video_node_resources(node, work);
+    for (int port = 0; port < node.input_count(); ++port) {
+        item.inputs.push_back(make_video_port(node, port, true));
+    }
+    for (int port = 0; port < node.output_count(); ++port) {
+        item.outputs.push_back(make_video_port(node, port, false));
+    }
+}
+
+PipelineNodeSnapshot make_operation_node(const std::string& id,
+                                         const OperationNodeDescriptor& descriptor,
+                                         std::string label, std::string detail,
+                                         std::string lane, std::string domain) {
+    PipelineNodeSnapshot item;
+    item.id = id;
+    item.kind = descriptor.stable_type;
+    item.label = std::move(label);
+    item.detail = std::move(detail);
+    item.lane = std::move(lane);
+    item.domain = std::move(domain);
+    item.resources = resources_for_mask(descriptor.resources);
+    item.cache_key = descriptor.cache_key;
+    item.range_analysis = descriptor.range_analysis;
+    item.stateful = descriptor.stateful;
+    for (std::size_t index = 0; index < descriptor.inputs.size(); ++index) {
+        PipelinePortSnapshot port;
+        port.index = static_cast<int>(index);
+        port.name = descriptor.inputs[index].name;
+        port.data_type = descriptor.inputs[index].data_type;
+        item.inputs.push_back(std::move(port));
+    }
+    for (std::size_t index = 0; index < descriptor.outputs.size(); ++index) {
+        PipelinePortSnapshot port;
+        port.index = static_cast<int>(index);
+        port.name = descriptor.outputs[index].name;
+        port.data_type = descriptor.outputs[index].data_type;
+        item.outputs.push_back(std::move(port));
+    }
+    return item;
+}
+
+void add_pipeline_edge(PipelineSnapshot& snapshot, const std::string& from,
+                       const std::string& to, int from_port, int to_port,
+                       const std::string& data_type) {
+    PipelineEdgeSnapshot edge;
+    edge.from = from;
+    edge.to = to;
+    edge.from_port = from_port;
+    edge.to_port = to_port;
+    edge.data_type = data_type;
+    snapshot.edges.push_back(std::move(edge));
+    auto find = [&snapshot](const std::string& id) -> PipelineNodeSnapshot* {
+        for (PipelineNodeSnapshot& node : snapshot.nodes) {
+            if (node.id == id) {
+                return &node;
+            }
+        }
+        return nullptr;
+    };
+    if (PipelineNodeSnapshot* source = find(from)) {
+        if (from_port >= 0 &&
+            static_cast<std::size_t>(from_port) < source->outputs.size()) {
+            PipelinePortSnapshot& port = source->outputs[static_cast<std::size_t>(from_port)];
+            port.connected = true;
+            port.connected_node = to;
+            port.connected_port = to_port;
+        }
+    }
+    if (PipelineNodeSnapshot* target = find(to)) {
+        if (to_port >= 0 && static_cast<std::size_t>(to_port) < target->inputs.size()) {
+            PipelinePortSnapshot& port = target->inputs[static_cast<std::size_t>(to_port)];
+            port.connected = true;
+            port.connected_node = from;
+            port.connected_port = from_port;
+        }
+    }
+}
+
+void append_audio_pipeline(const NleSessionImpl& session, const Timeline& timeline,
+                           FrameNumber frame, PipelineSnapshot& snapshot) {
+    const FrameComposition composition = build_frame_composition(timeline, frame);
+    if (composition.audio_layers.empty()) {
+        return;
+    }
+    const int mix_rate = timeline.audio_sample_rate > 0 ? timeline.audio_sample_rate : 48000;
+    const std::uint64_t generation =
+        session.preview_generation_ != nullptr ? session.preview_generation_->load() : 0;
+    const NodeId operation_id = !session.audio_node_id_.is_nil()
+                                    ? session.audio_node_id_
+                                    : derive_uuid(session.project_id, "audio_playback", generation);
+    std::string status = session.playing_ ? "running" : "idle";
+    if (!session.audio_sink_) {
+        status = "no audio sink";
+    }
+    const std::string detail = std::to_string(composition.audio_layers.size()) +
+                               " clip(s) · " + std::to_string(mix_rate) +
+                               " Hz stereo · " + status;
+    snapshot.nodes.push_back(make_operation_node(
+        operation_id.to_string(), AudioPlaybackNode::describe(), "AudioPlaybackNode", detail,
+        "audio", "operation"));
+
+    const bool connected = session.audio_sink_ != nullptr;
+    const bool audio_clock = session.playing_ && connected &&
+                             session.playback_clock_ != nullptr &&
+                             session.playback_clock_->is_audio_driven();
+    const std::string sink_id = derive_uuid(timeline.id, "audio_sink", 0).to_string();
+    PipelineNodeSnapshot sink;
+    sink.id = sink_id;
+    sink.kind = "audio_sink";
+    sink.label = "AudioSink";
+    sink.lane = "audio";
+    sink.domain = "endpoint";
+    if (!connected) {
+        sink.detail = "not configured";
+    } else if (session.playing_) {
+        sink.detail = audio_clock ? "playing · audio clock" : "playing";
+    } else {
+        sink.detail = "connected";
+    }
+    PipelinePortSnapshot pcm;
+    pcm.index = 0;
+    pcm.name = "pcm";
+    pcm.data_type = "pcm_stream";
+    sink.inputs.push_back(std::move(pcm));
+    snapshot.nodes.push_back(std::move(sink));
+    add_pipeline_edge(snapshot, operation_id.to_string(), sink_id, 0, 0, "pcm_stream");
+}
+
 }  // namespace
 
 TimelineService::~TimelineService() = default;
@@ -413,6 +781,70 @@ base::Result<FrameComposition> TimelineService::query_frame(FrameNumber frame) c
                                    "frame number cannot be negative");
     }
     return build_frame_composition(*session_->displayed_timeline(), frame);
+}
+
+base::Result<PipelineSnapshot> TimelineService::pipeline(FrameNumber frame) const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    if (frame < 0) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "pipeline frame cannot be negative");
+    }
+    const Timeline* timeline = session_->displayed_timeline();
+    if (timeline == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "timeline has no renderable content");
+    }
+    const OutputSpec spec = session_->preview_output_spec();
+    GraphBuilderOptions options;
+    options.media_root = session_->media_root();
+    auto built = GraphBuilder(options).build(*timeline, FrameRange{frame, 1}, spec);
+    if (!built.ok()) {
+        return built.status();
+    }
+    const auto& graph = built.value();
+    auto order = graph->topological_order();
+    if (!order.ok()) {
+        return order.status();
+    }
+
+    PipelineSnapshot snapshot;
+    snapshot.timeline_version = session_->displayed_version();
+    snapshot.frame = frame;
+    snapshot.preview = session_->preview_active_;
+    for (const NodeId& id : order.value()) {
+        const auto node = graph->find_node(id);
+        if (node == nullptr) {
+            return base::Status::error(base::ErrorCode::kInternal,
+                                       "pipeline node disappeared during snapshot");
+        }
+        PipelineNodeSnapshot item;
+        item.id = id.to_string();
+        populate_video_node(*node, item);
+        snapshot.nodes.push_back(std::move(item));
+    }
+    for (const NodeId& id : order.value()) {
+        const auto node = graph->find_node(id);
+        if (node == nullptr) {
+            continue;
+        }
+        const std::vector<ResourceSlot> slots = node->input_slots();
+        const int inputs = std::min<int>(node->input_count(), static_cast<int>(slots.size()));
+        for (int port = 0; port < inputs; ++port) {
+            const ResourceSlot& slot = slots[static_cast<std::size_t>(port)];
+            if (slot.is_nil()) {
+                continue;
+            }
+            add_pipeline_edge(snapshot, slot.node.to_string(), id.to_string(), slot.port,
+                              port, "video");
+        }
+    }
+    append_audio_pipeline(*session_, *timeline, frame, snapshot);
+    snapshot.audio_driven = session_->playing_ && session_->audio_sink_ != nullptr &&
+                            session_->playback_clock_ != nullptr &&
+                            session_->playback_clock_->is_audio_driven();
+    return snapshot;
 }
 
 base::Result<std::vector<FrameNumber>> TimelineService::snap_points(FrameRange range) const {

@@ -5,7 +5,9 @@
 #include <optional>
 #include <utility>
 
+#include "media/audio_codec_backend.h"
 #include "nle/session_impl.h"
+#include "ops/audio_playback_node.h"
 
 namespace rookie::nle {
 namespace {
@@ -17,6 +19,46 @@ struct PreviewHandleSlot {
 
 base::Status invalid(std::string message) {
     return base::Status::error(base::ErrorCode::kInvalidArgument, std::move(message));
+}
+
+bool has_audio_content(const Timeline& timeline, FrameRange range) {
+    bool any_solo = false;
+    for (const Track& track : timeline.tracks) {
+        if (track.enabled && track.kind == TrackKind::Audio && track.solo) {
+            any_solo = true;
+            break;
+        }
+    }
+    for (const Track& track : timeline.tracks) {
+        if (!track.enabled || track.kind != TrackKind::Audio || track.muted) {
+            continue;
+        }
+        if (any_solo && !track.solo) {
+            continue;
+        }
+        for (const Clip& clip : track.clips) {
+            const MediaRef* media = clip.media_source();
+            if (media == nullptr || media->offline || clip.flags.offline) {
+                continue;
+            }
+            if (clip.timeline_range.intersect(range).has_value()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void stop_audio(NleSessionImpl& session) {
+    if (!session.audio_job_id_.is_nil()) {
+        (void)session.scheduler->cancel_operation(session.audio_job_id_);
+        session.audio_job_id_ = {};
+    }
+    if (session.audio_sink_) {
+        session.audio_sink_->flush();
+    }
+    session.audio_node_id_ = {};
+    session.playback_clock_.reset();
 }
 
 class SessionPreviewSink : public FrameSink {
@@ -78,8 +120,93 @@ private:
     OutputSpec spec_{};
 };
 
+base::Result<RenderHandle> submit_preview_range(
+    NleSessionImpl& session, FrameRange range, bool playback, std::uint64_t generation,
+    std::shared_ptr<PlaybackClock> clock = {});
+
+base::Result<RenderHandle> start_playback_range(NleSessionImpl& session, FrameRange range,
+                                                std::uint64_t generation) {
+    stop_audio(session);
+    const Timeline* displayed = session.displayed_timeline();
+    if (displayed == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "timeline has no renderable content");
+    }
+    const OutputSpec spec = session.preview_output_spec();
+    std::shared_ptr<PlaybackClock> clock;
+    if (session.audio_sink_ && has_audio_decoder_backend(AudioCodecBackendKind::FFmpeg) &&
+        has_audio_content(*displayed, range)) {
+        auto audio_clock = std::make_shared<AudioPlaybackClock>(
+            spec.frame_rate, session.settings.audio_sample_rate, range.start);
+        clock = audio_clock;
+        auto graph = std::make_shared<OperationGraph>();
+        const NodeId node_id =
+            derive_uuid(session.project_id, "audio_playback", generation);
+        auto node = std::make_shared<AudioPlaybackNode>(
+            node_id, *displayed, session.media_root(), range, spec.frame_rate,
+            session.settings.audio_sample_rate, session.audio_sink_, audio_clock,
+            session.preview_generation_, generation);
+        const base::Status added = graph->add_node(std::move(node));
+        if (!added.ok()) {
+            return added;
+        }
+        session.audio_node_id_ = node_id;
+        const std::weak_ptr<NleSessionImpl> weak_session = session.shared_from_this();
+        OperationJobOptions options;
+        options.priority = 1;
+        options.on_finished = [weak_session, generation](const base::Status& status) {
+            if (status.ok() || status.code() == base::ErrorCode::kCancelled) {
+                return;
+            }
+            const auto owner = weak_session.lock();
+            if (!owner) {
+                return;
+            }
+            owner->events->post_ui([weak_session, generation, status]() {
+                const auto session_ptr = weak_session.lock();
+                if (!session_ptr || session_ptr->preview_generation_->load() != generation) {
+                    return;
+                }
+                if (session_ptr->preview_handle_.valid()) {
+                    session_ptr->preview_handle_.cancel();
+                }
+                if (session_ptr->audio_sink_) {
+                    session_ptr->audio_sink_->flush();
+                }
+                session_ptr->playback_clock_.reset();
+                session_ptr->audio_job_id_ = {};
+                session_ptr->audio_node_id_ = {};
+                const bool was_playing = session_ptr->playing_;
+                session_ptr->playing_ = false;
+                if (was_playing) {
+                    Event stopped;
+                    stopped.kind = EventKind::PlaybackStateChanged;
+                    stopped.timeline_version = session_ptr->edit_session.version();
+                    stopped.message = "playback stopped: " + status.message();
+                    session_ptr->events->emit_event(std::move(stopped));
+                }
+                Event error;
+                error.kind = EventKind::Error;
+                error.timeline_version = session_ptr->edit_session.version();
+                error.message = "audio playback failed: " + status.message();
+                session_ptr->events->emit_event(std::move(error));
+            });
+        };
+        session.audio_job_id_ = session.scheduler->submit_operation(graph, std::move(options));
+    } else {
+        clock = std::make_shared<SystemPlaybackClock>(spec.frame_rate, range.start);
+        session.playback_clock_ = clock;
+    }
+    auto handle = submit_preview_range(session, range, true, generation, std::move(clock));
+    if (!handle.ok()) {
+        stop_audio(session);
+    }
+    return handle;
+}
+
 base::Result<RenderHandle> submit_preview_range(NleSessionImpl& session, FrameRange range,
-                                                bool playback, std::uint64_t generation) {
+                                                bool playback, std::uint64_t generation,
+                                                std::shared_ptr<PlaybackClock> clock) {
     if (!range.valid() || range.empty()) {
         return invalid("preview frame range is invalid or empty");
     }
@@ -104,10 +231,12 @@ base::Result<RenderHandle> submit_preview_range(NleSessionImpl& session, FrameRa
         session.preview_active_ ? session.preview_registry_version_
                                 : session.edit_session.version();
     const std::weak_ptr<NleSessionImpl> weak_session = session.shared_from_this();
-    std::shared_ptr<SystemPlaybackClock> clock;
+    std::shared_ptr<PlaybackClock> playback_clock = std::move(clock);
+    if (playback && playback_clock == nullptr) {
+        playback_clock = std::make_shared<SystemPlaybackClock>(spec.frame_rate, range.start);
+    }
     if (playback) {
-        clock = std::make_shared<SystemPlaybackClock>(spec.frame_rate, range.start);
-        session.playback_clock_ = clock;
+        session.playback_clock_ = playback_clock;
     }
     auto sink = std::make_shared<SessionPreviewSink>(weak_session, generation, timeline_id,
                                                      version, spec);
@@ -153,8 +282,7 @@ base::Result<RenderHandle> submit_preview_range(NleSessionImpl& session, FrameRa
                     const std::uint64_t next_generation =
                         session_ptr->preview_generation_->fetch_add(1) + 1;
                     session_ptr->playhead_ = range.start;
-                    auto next = submit_preview_range(*session_ptr, range, true,
-                                                     next_generation);
+                    auto next = start_playback_range(*session_ptr, range, next_generation);
                     if (next.ok()) {
                         session_ptr->preview_handle_ = next.value();
                     } else {
@@ -205,7 +333,8 @@ base::Result<RenderHandle> submit_preview_range(NleSessionImpl& session, FrameRa
     };
     RenderHandle handle =
         playback ? session.scheduler->start_preview(
-                       request, PlaybackContext{clock.get(), session.settings.audio_sample_rate})
+                       request, PlaybackContext{playback_clock.get(),
+                                                session.settings.audio_sample_rate})
                  : session.scheduler->submit(request);
     {
         const std::lock_guard<std::mutex> lock(handle_slot->mutex);
@@ -228,7 +357,7 @@ void refresh_preview_frame(NleSessionImpl& session) {
     if (session.preview_handle_.valid()) {
         session.preview_handle_.cancel();
     }
-    session.playback_clock_.reset();
+    stop_audio(session);
     auto handle = submit_preview_range(session, FrameRange{session.playhead_, 1}, false,
                                        generation);
     if (handle.ok()) {
@@ -270,7 +399,7 @@ base::Status PlaybackService::play() {
     if (session_->preview_handle_.valid()) {
         session_->preview_handle_.cancel();
     }
-    auto handle = submit_preview_range(*session_, range, true, generation);
+    auto handle = start_playback_range(*session_, range, generation);
     if (!handle.ok()) {
         return handle.status();
     }
@@ -292,7 +421,7 @@ base::Status PlaybackService::pause() {
     if (session_->preview_handle_.valid()) {
         session_->preview_handle_.cancel();
     }
-    session_->playback_clock_.reset();
+    stop_audio(*session_);
     const bool was_playing = session_->playing_;
     session_->playing_ = false;
     if (was_playing) {
@@ -340,7 +469,7 @@ base::Status PlaybackService::seek(FrameNumber frame) {
     if (session_->preview_handle_.valid()) {
         session_->preview_handle_.cancel();
     }
-    session_->playback_clock_.reset();
+    stop_audio(*session_);
     const bool was_playing = session_->playing_;
     session_->playing_ = false;
     session_->playhead_ = frame;
@@ -394,6 +523,14 @@ base::Status PlaybackService::set_preview_sink(std::shared_ptr<PreviewSink> sink
         return invalid("service is not bound");
     }
     session_->preview_sink_ = std::move(sink);
+    return base::Status::success();
+}
+
+base::Status PlaybackService::set_audio_sink(std::shared_ptr<AudioSink> sink) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    session_->audio_sink_ = std::move(sink);
     return base::Status::success();
 }
 

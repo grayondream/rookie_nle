@@ -99,7 +99,10 @@ struct NleSessionImpl : public std::enable_shared_from_this<NleSessionImpl> {
         std::make_shared<std::atomic<std::uint64_t>>(0)};
     RenderHandle preview_handle_{};
     std::shared_ptr<PreviewSink> preview_sink_{};
-    std::shared_ptr<SystemPlaybackClock> playback_clock_{};
+    std::shared_ptr<AudioSink> audio_sink_{};
+    std::shared_ptr<PlaybackClock> playback_clock_{};
+    UUID128 audio_job_id_{};
+    UUID128 audio_node_id_{};
     std::atomic<std::uint64_t> preview_sequence_{0};
 
     std::mutex jobs_mutex_{};

@@ -185,4 +185,9 @@ bool has_video_encoder_backend(VideoCodecBackendKind kind) {
     return encoder_factories().find(resolved) != encoder_factories().end();
 }
 
+std::vector<std::string> available_video_hardware_decode_devices() {
+    ensure_builtin_backends();
+    return ffmpeg_available_hardware_decode_devices();
+}
+
 }  // namespace rookie::nle

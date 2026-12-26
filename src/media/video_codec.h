@@ -17,6 +17,8 @@ struct VideoStreamInfo {
     FrameNumber frame_count{0};
     std::int64_t duration_ms{0};
     PixelFormat output_format{PixelFormat::RGBA8Unorm};
+    bool hardware_decode{false};
+    std::string hardware_device{};
 
     bool operator==(const VideoStreamInfo&) const noexcept = default;
 };
@@ -28,6 +30,8 @@ struct VideoDecodeOptions {
     Resolution target_resolution{};
     PixelFormat target_format{PixelFormat::RGBA8Unorm};
     VideoCodecBackendKind backend{VideoCodecBackendKind::Auto};
+    // Automatically detects FFmpeg hardware decoders and keeps software decode as a fallback.
+    bool prefer_hardware{true};
 };
 
 struct VideoEncodeOptions {

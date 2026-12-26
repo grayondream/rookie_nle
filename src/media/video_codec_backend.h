@@ -4,6 +4,8 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "error/result.h"
 #include "graph/node.h"
@@ -59,5 +61,9 @@ void unregister_video_decoder_backend(VideoCodecBackendKind kind) noexcept;
 void unregister_video_encoder_backend(VideoCodecBackendKind kind) noexcept;
 [[nodiscard]] bool has_video_decoder_backend(VideoCodecBackendKind kind);
 [[nodiscard]] bool has_video_encoder_backend(VideoCodecBackendKind kind);
+
+// Detected FFmpeg hardware decode devices usable on the current machine. RHI is not involved
+// in codec execution; this reports FFmpeg hardware decode availability only.
+[[nodiscard]] std::vector<std::string> available_video_hardware_decode_devices();
 
 }  // namespace rookie::nle

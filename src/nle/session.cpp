@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "media/audio_codec_backend.h"
 #include "media/media_validation.h"
 #include "media/video_codec_backend.h"
 #include "nle/session_impl.h"
@@ -427,12 +428,16 @@ Capabilities NleSessionImpl::capabilities() const {
     if (has_video_decoder_backend(VideoCodecBackendKind::FFmpeg)) {
         result.video_decoders.push_back(
             CodecCapability{"video", VideoCodecBackendKind::FFmpeg, false});
+        for (const std::string& device : available_video_hardware_decode_devices()) {
+            result.video_decoders.push_back(
+                CodecCapability{device, VideoCodecBackendKind::FFmpeg, true});
+        }
     }
     if (has_video_encoder_backend(VideoCodecBackendKind::FFmpeg)) {
         result.video_encoders.push_back(
             CodecCapability{"mpeg4", VideoCodecBackendKind::FFmpeg, false});
     }
-    result.audio_playback = false;
+    result.audio_playback = has_audio_decoder_backend(AudioCodecBackendKind::FFmpeg);
     result.audio_export = false;
     result.gpu_preview = false;
     result.ai_effects = false;

@@ -14,7 +14,7 @@ TEST(UUIDTest, GeneratesVersion7Identifiers) {
     EXPECT_FALSE(first.is_nil());
     EXPECT_NE(first, second);
     EXPECT_EQ((first.hi >> 12) & 0xF, 7U);
-    EXPECT_EQ((first.hi >> 62) & 0x3, 2U);
+    EXPECT_EQ((first.lo >> 62) & 0x3, 2U);
 }
 
 TEST(UUIDTest, RoundTripsStringRepresentation) {
@@ -36,7 +36,22 @@ TEST(UUIDTest, DerivationIsDeterministicAndRoleSensitive) {
     EXPECT_NE(a, c);
     EXPECT_NE(a, d);
     EXPECT_EQ((a.hi >> 12) & 0xF, 7U);
-    EXPECT_EQ((a.hi >> 62) & 0x3, 2U);
+    EXPECT_EQ((a.lo >> 62) & 0x3, 2U);
+}
+
+TEST(UUIDTest, UsesCanonicalStringLayoutFromBaseUuid) {
+    const UUID128 id = generate_uuid_v7();
+    const std::string text = id.to_string();
+    EXPECT_EQ(text.size(), 36U);
+    EXPECT_EQ(text[8], '-');
+    EXPECT_EQ(text[13], '-');
+    EXPECT_EQ(text[18], '-');
+    EXPECT_EQ(text[23], '-');
+    const auto parsed = UUID128::from_string(text);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_EQ(*parsed, id);
+    EXPECT_FALSE(UUID128::from_string("00000000000000000000000000000000").has_value());
+    EXPECT_FALSE(UUID128::from_string("{00000000-0000-0000-0000-000000000000}").has_value());
 }
 
 TEST(UUIDTest, HashSupportsUnorderedContainer) {

@@ -9,6 +9,13 @@ add_repositories("rookie-repo xmake/repo")
 add_requires("spdlog v1.17.0", {configs = {header_only = true}})
 add_requires("magic_enum v0.10.0")
 add_requires("gtest v1.17.0")
+add_requires("imgui v1.92.9", {
+    configs = {
+        sdl2 = true,
+        sdl2_renderer = true,
+        no_demo_windows = true,
+    },
+})
 add_requires("ffmpeg 7.1", {
     configs = {
         shared = false,
@@ -113,14 +120,22 @@ target("rookie_nle")
     end)
     if is_plat("linux") then
         add_rpathdirs("$ORIGIN")
-        add_syslinks("uuid", "dl", "pthread")
+        add_syslinks("dl", "pthread")
     end
 
 target("rookie_nle_tests")
     set_kind("binary")
     add_deps("rookie_nle")
-    add_includedirs("src", "tests", {public = true})
+    add_includedirs("src", "tests", ".", {public = true})
     add_packages("gtest")
-    add_files("tests/**.cpp")
+    add_files("tests/**.cpp", "demo/demo_controller.cpp")
     on_install(function (target)
     end)
+
+target("rookie_nle_demo")
+    set_kind("binary")
+    add_deps("rookie_nle")
+    add_packages("imgui")
+    add_includedirs("src", "demo", ".")
+    add_files("demo/**.cpp")
+    set_rundir("$(projectdir)")

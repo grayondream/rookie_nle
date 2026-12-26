@@ -81,6 +81,7 @@ public:
     base::Result<TimelineSnapshot> preview_snapshot() const;
     base::Result<TimelineLayout> layout(const LayoutQuery& query = {}) const;
     base::Result<FrameComposition> query_frame(FrameNumber frame) const;
+    base::Result<PipelineSnapshot> pipeline(FrameNumber frame) const;
     base::Result<std::vector<FrameNumber>> snap_points(FrameRange range) const;
 
 private:
@@ -135,6 +136,7 @@ public:
     base::Status step(std::int64_t delta_frames);
     base::Status set_playback_range(FrameRange range, bool loop);
     base::Status set_preview_sink(std::shared_ptr<PreviewSink> sink);
+    base::Status set_audio_sink(std::shared_ptr<AudioSink> sink);
 
 private:
     friend class NleSession;

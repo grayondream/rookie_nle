@@ -4,6 +4,7 @@
 #include <cctype>
 #include <utility>
 
+#include "media/audio_decoder.h"
 #include "media/video_decoder.h"
 
 namespace rookie::nle {
@@ -68,12 +69,6 @@ base::Status MediaProbeNode::execute(OperationContext& context) {
         return result_->status;
     }
     context.report(ProgressState::Running, 0, 2, "probing media");
-    if (has_audio_extension(path_)) {
-        result_->status = base::Status::error(
-            base::ErrorCode::kNotSupported,
-            "audio media probing is not implemented");
-        return result_->status;
-    }
     auto media = make_media_ref(path_, project_dir_, 0, Resolution{}, PixelFormat::Unknown, 0);
     if (!media.ok()) {
         result_->status = media.status();
@@ -83,8 +78,43 @@ base::Status MediaProbeNode::execute(OperationContext& context) {
     options.target_format = PixelFormat::RGBA8Unorm;
     auto opened = VideoDecoder::open(path_, options);
     if (!opened.ok()) {
-        result_->status = opened.status();
-        return result_->status;
+        AudioDecodeOptions audio_options;
+        auto audio = AudioDecoder::open(path_, audio_options);
+        if (!audio.ok()) {
+            result_->status = has_audio_extension(path_) ? audio.status() : opened.status();
+            return result_->status;
+        }
+        const AudioStreamInfo& audio_info = audio.value().info();
+        auto audio_media = make_media_ref(path_, project_dir_, audio_info.stream_index,
+                                          Resolution{}, PixelFormat::Unknown,
+                                          audio_info.sample_rate);
+        if (!audio_media.ok()) {
+            result_->status = audio_media.status();
+            return result_->status;
+        }
+        StoredMediaAsset asset;
+        asset.id = media_id_;
+        asset.media = audio_media.value();
+        asset.media.media_id = media_id_;
+        asset.media.sample_rate = audio_info.sample_rate;
+        asset.display_name = path_.stem().string();
+        asset.type = MediaType::Audio;
+        asset.frame_rate = Rational{30, 1};
+        if (audio_info.duration_ms > 0) {
+            asset.duration = static_cast<FrameNumber>(
+                (audio_info.duration_ms * asset.frame_rate.num) /
+                (1000 * asset.frame_rate.den));
+        }
+        if (asset.duration <= 0) {
+            asset.duration = 1;
+        }
+        asset.sample_rate = audio_info.sample_rate;
+        asset.offline = false;
+        asset.proxy_mode = ProxyMode::Original;
+        result_->asset = std::move(asset);
+        result_->status = base::Status::success();
+        context.report(ProgressState::Completed, 2, 2, "media probed");
+        return base::Status::success();
     }
     const VideoStreamInfo& info = opened.value().info();
     if (!info.resolution.valid()) {
@@ -92,13 +122,21 @@ base::Status MediaProbeNode::execute(OperationContext& context) {
                                                "media has no valid video resolution");
         return result_->status;
     }
+    int audio_sample_rate = 0;
+    {
+        AudioDecodeOptions audio_options;
+        auto audio = AudioDecoder::open(path_, audio_options);
+        if (audio.ok()) {
+            audio_sample_rate = audio.value().info().sample_rate;
+        }
+    }
     StoredMediaAsset asset;
     asset.id = media_id_;
     asset.media = media.value();
     asset.media.media_id = media_id_;
     asset.media.resolution = info.resolution;
     asset.media.pixel_format = info.output_format;
-    asset.media.sample_rate = 0;
+    asset.media.sample_rate = audio_sample_rate;
     asset.display_name = path_.stem().string();
     asset.type = MediaType::Video;
     asset.frame_rate = info.frame_rate.valid() && info.frame_rate.num > 0
@@ -110,7 +148,7 @@ base::Status MediaProbeNode::execute(OperationContext& context) {
             (static_cast<std::int64_t>(info.duration_ms) * info.frame_rate.num) /
             (1000 * info.frame_rate.den));
     }
-    asset.sample_rate = 0;
+    asset.sample_rate = audio_sample_rate;
     asset.offline = false;
     asset.proxy_mode = ProxyMode::Original;
     result_->asset = std::move(asset);

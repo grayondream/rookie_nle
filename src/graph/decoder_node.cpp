@@ -13,8 +13,6 @@ namespace rookie::nle {
 struct DecoderNode::Runtime {
     std::mutex mutex{};
     std::optional<VideoDecoder> decoder{};
-    std::optional<FrameData> last_frame{};
-    FrameNumber next_frame{0};
     bool unavailable{false};
 };
 
@@ -84,43 +82,19 @@ void DecoderNode::execute(FrameContext& context) {
             return;
         }
         runtime_->decoder.emplace(std::move(opened).value());
-        runtime_->next_frame = 0;
-        runtime_->last_frame.reset();
     }
 
     const FrameNumber source_frame = input->source_frame;
-    if (runtime_->last_frame.has_value() &&
-        runtime_->last_frame->source_frame == source_frame) {
-        store_output(context, *runtime_->last_frame);
-        return;
-    }
-
-    std::optional<FrameData> decoded;
-    if (source_frame == runtime_->next_frame) {
-        auto frame = runtime_->decoder->decode_next();
-        if (frame.ok() && frame.value().has_value()) {
-            decoded = std::move(*frame.value());
-            runtime_->next_frame = source_frame + 1;
-        }
-    } else {
-        const auto seek = runtime_->decoder->seek(source_frame);
-        if (seek.ok()) {
-            auto frame = runtime_->decoder->decode_next();
-            if (frame.ok() && frame.value().has_value()) {
-                decoded = std::move(*frame.value());
-                runtime_->next_frame = source_frame + 1;
-            }
-        }
-    }
-    if (!decoded.has_value()) {
+    auto decoded = runtime_->decoder->decode_frame(source_frame);
+    if (!decoded.ok()) {
         // Placeholder or undecodable media stays on the source node's deterministic fallback.
         store_output(context, *input);
         return;
     }
-    decoded->desc = output_desc_;
-    decoded->source_frame = source_frame;
-    runtime_->last_frame = *decoded;
-    store_output(context, std::move(*decoded));
+    FrameData frame = std::move(decoded).value();
+    frame.desc = output_desc_;
+    frame.source_frame = source_frame;
+    store_output(context, std::move(frame));
 }
 
 ContentSignature DecoderNode::content_signature() const {

@@ -132,6 +132,52 @@ struct TimelineSnapshot {
     std::vector<TrackSnapshot> tracks{};
 };
 
+struct PipelinePortSnapshot {
+    int index{0};
+    std::string name{};
+    std::string data_type{};
+    std::string format{};
+    Resolution resolution{};
+    Rational frame_rate{};
+    bool connected{false};
+    std::string connected_node{};
+    int connected_port{0};
+};
+
+struct PipelineNodeSnapshot {
+    std::string id{};
+    std::string kind{};
+    std::string label{};
+    std::string detail{};
+    std::string lane{};
+    std::string domain{};
+    std::string work_kind{};
+    std::uint64_t required_caps{0};
+    std::string cache_key{};
+    bool range_analysis{false};
+    bool stateful{false};
+    std::vector<std::string> resources{};
+    std::vector<PipelinePortSnapshot> inputs{};
+    std::vector<PipelinePortSnapshot> outputs{};
+};
+
+struct PipelineEdgeSnapshot {
+    std::string from{};
+    std::string to{};
+    int from_port{0};
+    int to_port{0};
+    std::string data_type{};
+};
+
+struct PipelineSnapshot {
+    TimelineVersion timeline_version{0};
+    FrameNumber frame{0};
+    bool preview{false};
+    bool audio_driven{false};
+    std::vector<PipelineNodeSnapshot> nodes{};
+    std::vector<PipelineEdgeSnapshot> edges{};
+};
+
 struct LayoutQuery {
     std::optional<FrameRange> visible_range{};
     bool include_hidden_tracks{false};
@@ -308,6 +354,27 @@ class PreviewSink {
 public:
     virtual ~PreviewSink() = default;
     virtual void on_frame(const PreviewFrame& frame) = 0;
+};
+
+struct AudioBuffer {
+    int sample_rate{48000};
+    int channels{2};
+    // Absolute timeline sample index of the first frame in samples.
+    std::int64_t start_sample{0};
+    std::uint64_t sequence{0};
+    // Interleaved float32 PCM in [-1, 1].
+    std::vector<float> samples{};
+};
+
+class AudioSink {
+public:
+    virtual ~AudioSink() = default;
+    virtual base::Status submit(const AudioBuffer& buffer) = 0;
+    virtual void flush() = 0;
+    // Number of sample frames played since the most recent flush().
+    [[nodiscard]] virtual std::int64_t played_samples() const = 0;
+    // Number of sample frames submitted but not yet played.
+    [[nodiscard]] virtual std::int64_t queued_samples() const = 0;
 };
 
 enum class EventKind {

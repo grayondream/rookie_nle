@@ -1,10 +1,14 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "media/video_codec_backend.h"
 
 namespace rookie::nle {
+
+[[nodiscard]] std::vector<std::string> ffmpeg_available_hardware_decode_devices();
 
 // Layer 1 implementation: directly wraps FFmpeg's AVFormat/AVCodec/SwsContext decoder session.
 class FFmpegVideoDecoder final : public VideoDecoderBackend {

@@ -6,11 +6,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "graph/nodes.h"
 #include "media/video_codec_backend.h"
+#include "nle/nle.h"
 #include "media/video_decoder.h"
 #include "media/video_encoder.h"
 
@@ -227,6 +229,80 @@ private:
     std::shared_ptr<FakeEncoderState> state_;
 };
 
+struct SequentialDecoderState {
+    int decode_calls{0};
+    int seek_calls{0};
+    FrameNumber next_frame{0};
+    FrameNumber seek_target{-1};
+    bool open{false};
+    VideoStreamInfo info{};
+};
+
+class SequentialVideoDecoderBackend final : public VideoDecoderBackend {
+public:
+    explicit SequentialVideoDecoderBackend(std::shared_ptr<SequentialDecoderState> state)
+        : state_(std::move(state)) {}
+
+    base::Status open(const std::filesystem::path& path,
+                      const VideoDecodeOptions& options) override {
+        (void)path;
+        (void)options;
+        state_->open = true;
+        state_->next_frame = 0;
+        state_->info.stream_index = 0;
+        state_->info.codec_name = "sequential-fake";
+        state_->info.resolution = {16, 16};
+        state_->info.frame_rate = Rational{30, 1};
+        state_->info.frame_count = 8;
+        return base::Status::success();
+    }
+
+    [[nodiscard]] bool is_open() const noexcept override {
+        return state_->open;
+    }
+
+    [[nodiscard]] const VideoStreamInfo& info() const noexcept override {
+        return state_->info;
+    }
+
+    [[nodiscard]] base::Result<std::optional<FrameData>> decode_next() override {
+        ++state_->decode_calls;
+        if (state_->next_frame >= state_->info.frame_count) {
+            return std::optional<FrameData>{};
+        }
+        FrameData frame;
+        frame.desc = PortDesc{MediaType::Video, PixelFormat::RGBA8Unorm, {16, 16},
+                              Timebase{Rational{30, 1}}};
+        frame.source_frame = state_->next_frame;
+        frame.bytes.assign(16 * 16 * 4,
+                           static_cast<std::uint8_t>(state_->next_frame));
+        ++state_->next_frame;
+        return std::optional<FrameData>{std::move(frame)};
+    }
+
+    base::Status seek(FrameNumber frame) override {
+        ++state_->seek_calls;
+        state_->seek_target = frame;
+        if (frame < 0 || frame >= state_->info.frame_count) {
+            return base::Status::error(base::ErrorCode::kOutOfRange,
+                                       "sequential fake seek out of range");
+        }
+        state_->next_frame = frame;
+        return base::Status::success();
+    }
+
+    void close() noexcept override {
+        state_->open = false;
+    }
+
+    [[nodiscard]] VideoCodecBackendKind kind() const noexcept override {
+        return VideoCodecBackendKind::VideoToolbox;
+    }
+
+private:
+    std::shared_ptr<SequentialDecoderState> state_;
+};
+
 class ScopedVideoToolboxRegistration {
 public:
     ScopedVideoToolboxRegistration() {
@@ -274,6 +350,65 @@ TEST(VideoCodecTest, EncodesAndDecodesVideoFrames) {
     EXPECT_FALSE(end.value().has_value());
 }
 
+TEST(VideoCodecTest, AutoHardwareDecodeFallsBackToSoftware) {
+    TempDir directory;
+    const auto path = directory.path() / "hardware-fallback.mp4";
+    encode_test_clip(path, 5);
+
+    VideoDecodeOptions default_options;
+    EXPECT_TRUE(default_options.prefer_hardware);
+    auto automatic = VideoDecoder::open(path, default_options);
+    ASSERT_TRUE(automatic.ok()) << automatic.status().message();
+    EXPECT_EQ(automatic.value().backend_kind(), VideoCodecBackendKind::FFmpeg);
+    EXPECT_EQ(automatic.value().info().hardware_decode,
+              !automatic.value().info().hardware_device.empty());
+    for (std::size_t index = 0; index < 5; ++index) {
+        auto decoded = automatic.value().decode_next();
+        ASSERT_TRUE(decoded.ok()) << decoded.status().message();
+        ASSERT_TRUE(decoded.value().has_value());
+        expect_color_near(pixel_at(*decoded.value(), 8, 8), kFrameColors[index]);
+    }
+
+    VideoDecodeOptions software_options;
+    software_options.prefer_hardware = false;
+    auto software = VideoDecoder::open(path, software_options);
+    ASSERT_TRUE(software.ok()) << software.status().message();
+    EXPECT_FALSE(software.value().info().hardware_decode);
+    EXPECT_TRUE(software.value().info().hardware_device.empty());
+    auto first = software.value().decode_next();
+    ASSERT_TRUE(first.ok()) << first.status().message();
+    ASSERT_TRUE(first.value().has_value());
+    expect_color_near(pixel_at(*first.value(), 8, 8), kFrameColors[0]);
+}
+
+TEST(VideoCodecTest, ReportsFFmpegHardwareDecodeCapabilities) {
+    const std::vector<std::string> devices = available_video_hardware_decode_devices();
+    std::unordered_set<std::string> seen;
+    for (const std::string& device : devices) {
+        EXPECT_FALSE(device.empty());
+        EXPECT_TRUE(seen.insert(device).second);
+    }
+
+    auto opened = NleSession::open(SessionOptions{});
+    ASSERT_TRUE(opened.ok()) << opened.status().message();
+    const Capabilities capabilities = opened.value()->capabilities();
+    bool has_software_decoder = false;
+    std::size_t hardware_decoders = 0;
+    for (const CodecCapability& capability : capabilities.video_decoders) {
+        if (capability.hardware) {
+            ++hardware_decoders;
+            EXPECT_EQ(capability.backend, VideoCodecBackendKind::FFmpeg);
+            EXPECT_FALSE(capability.codec.empty());
+            EXPECT_TRUE(seen.contains(capability.codec));
+        } else if (capability.codec == "video") {
+            has_software_decoder = true;
+            EXPECT_EQ(capability.backend, VideoCodecBackendKind::FFmpeg);
+        }
+    }
+    EXPECT_TRUE(has_software_decoder);
+    EXPECT_EQ(hardware_decoders, devices.size());
+}
+
 TEST(VideoCodecTest, SeeksToRequestedFrameThenDecodesSequentially) {
     TempDir directory;
     const auto path = directory.path() / "seek.mp4";
@@ -299,6 +434,95 @@ TEST(VideoCodecTest, SeeksToRequestedFrameThenDecodesSequentially) {
     const auto negative = decoder.value().seek(-1);
     EXPECT_FALSE(negative.ok());
     EXPECT_EQ(negative.code(), base::ErrorCode::kInvalidArgument);
+}
+
+TEST(VideoCodecTest, DecodesFramesThroughNumberCacheAndClearsOnSeek) {
+    ScopedVideoToolboxRegistration registration_guard;
+    auto state = std::make_shared<SequentialDecoderState>();
+    const auto registered = register_video_decoder_backend(
+        VideoCodecBackendKind::VideoToolbox,
+        [state]() -> std::unique_ptr<VideoDecoderBackend> {
+            return std::make_unique<SequentialVideoDecoderBackend>(state);
+        });
+    ASSERT_TRUE(registered.ok()) << registered.message();
+
+    VideoDecodeOptions options;
+    options.backend = VideoCodecBackendKind::VideoToolbox;
+    auto decoder = VideoDecoder::open("/virtual/sequential.mov", options);
+    ASSERT_TRUE(decoder.ok()) << decoder.status().message();
+
+    auto second = decoder.value().decode_frame(2);
+    ASSERT_TRUE(second.ok()) << second.status().message();
+    EXPECT_EQ(second.value().source_frame, 2);
+    EXPECT_EQ(second.value().bytes.front(), 2);
+    EXPECT_EQ(state->seek_calls, 1);
+    EXPECT_EQ(state->seek_target, 2);
+    EXPECT_EQ(state->decode_calls, 1);
+    EXPECT_EQ(decoder.value().cached_frame_count(), 1U);
+
+    auto second_again = decoder.value().decode_frame(2);
+    ASSERT_TRUE(second_again.ok()) << second_again.status().message();
+    EXPECT_EQ(second_again.value().bytes.front(), 2);
+    EXPECT_EQ(state->decode_calls, 1);
+
+    auto first = decoder.value().decode_frame(1);
+    ASSERT_TRUE(first.ok()) << first.status().message();
+    EXPECT_EQ(first.value().bytes.front(), 1);
+    EXPECT_EQ(state->seek_calls, 2);
+    EXPECT_EQ(state->seek_target, 1);
+    EXPECT_EQ(state->decode_calls, 2);
+
+    auto fifth = decoder.value().decode_frame(5);
+    ASSERT_TRUE(fifth.ok()) << fifth.status().message();
+    EXPECT_EQ(fifth.value().bytes.front(), 5);
+    EXPECT_EQ(state->seek_calls, 2);
+    EXPECT_EQ(state->decode_calls, 6);
+    EXPECT_EQ(decoder.value().cached_frame_count(), 5U);
+
+    const auto seek = decoder.value().seek(1);
+    ASSERT_TRUE(seek.ok()) << seek.message();
+    EXPECT_EQ(state->seek_calls, 3);
+    EXPECT_EQ(decoder.value().cached_frame_count(), 0U);
+
+    auto after_seek = decoder.value().decode_frame(1);
+    ASSERT_TRUE(after_seek.ok()) << after_seek.status().message();
+    EXPECT_EQ(after_seek.value().source_frame, 1);
+    EXPECT_EQ(after_seek.value().bytes.front(), 1);
+    EXPECT_EQ(state->decode_calls, 7);
+    EXPECT_EQ(decoder.value().cached_frame_count(), 1U);
+
+    auto backward = decoder.value().decode_frame(0);
+    ASSERT_TRUE(backward.ok()) << backward.status().message();
+    EXPECT_EQ(backward.value().source_frame, 0);
+    EXPECT_EQ(backward.value().bytes.front(), 0);
+    EXPECT_EQ(state->seek_calls, 4);
+    EXPECT_EQ(state->decode_calls, 8);
+    EXPECT_EQ(decoder.value().cached_frame_count(), 1U);
+}
+
+TEST(VideoCodecTest, FirstDecodeFrameSeeksInsteadOfDecodingFromStart) {
+    ScopedVideoToolboxRegistration registration_guard;
+    auto state = std::make_shared<SequentialDecoderState>();
+    const auto registered = register_video_decoder_backend(
+        VideoCodecBackendKind::VideoToolbox,
+        [state]() -> std::unique_ptr<VideoDecoderBackend> {
+            return std::make_unique<SequentialVideoDecoderBackend>(state);
+        });
+    ASSERT_TRUE(registered.ok()) << registered.message();
+
+    VideoDecodeOptions options;
+    options.backend = VideoCodecBackendKind::VideoToolbox;
+    auto decoder = VideoDecoder::open("/virtual/sequential.mov", options);
+    ASSERT_TRUE(decoder.ok()) << decoder.status().message();
+
+    auto fifth = decoder.value().decode_frame(5);
+    ASSERT_TRUE(fifth.ok()) << fifth.status().message();
+    EXPECT_EQ(fifth.value().source_frame, 5);
+    EXPECT_EQ(fifth.value().bytes.front(), 5);
+    EXPECT_EQ(state->seek_calls, 1);
+    EXPECT_EQ(state->seek_target, 5);
+    EXPECT_EQ(state->decode_calls, 1);
+    EXPECT_EQ(decoder.value().cached_frame_count(), 1U);
 }
 
 TEST(VideoCodecTest, ReportsMissingVideoFile) {
@@ -351,6 +575,47 @@ TEST(VideoCodecTest, DecoderNodeReadsEncodedMediaFrame) {
     EXPECT_EQ(output->source_frame, 2);
     EXPECT_EQ(output->desc.resolution, (Resolution{16, 16}));
     expect_color_near(pixel_at(*output, 8, 8), kFrameColors[2]);
+}
+
+TEST(VideoCodecTest, DecoderNodeReusesCachedFramesBySourceFrame) {
+    TempDir directory;
+    const auto path = directory.path() / "cached-source.mp4";
+    encode_test_clip(path, 6);
+
+    MediaRef media;
+    media.path = path.string();
+    media.resolution = {16, 16};
+    media.pixel_format = PixelFormat::RGBA8Unorm;
+    media.stream_index = 0;
+
+    Clip clip;
+    clip.id = generate_uuid_v7();
+    clip.source = media;
+    clip.source_frame_rate = Rational{30, 1};
+    clip.source_range = FrameRange{0, 6};
+    clip.timeline_range = FrameRange{0, 6};
+
+    ClipSourceNode source(generate_uuid_v7(), clip, FrameMapper{});
+    DecoderNode decoder(generate_uuid_v7(), media, source.output_desc(0));
+    ASSERT_TRUE(decoder.bind_input(0, ResourceSlot{source.id(), 0}).ok());
+
+    const auto render_frame = [&](FrameNumber frame) -> FrameData {
+        FrameContext context;
+        context.frame = frame;
+        source.execute(context);
+        decoder.execute(context);
+        const FrameData* output = context.input(ResourceSlot{decoder.id(), 0});
+        EXPECT_NE(output, nullptr);
+        return output != nullptr ? *output : FrameData{};
+    };
+
+    const FrameData second = render_frame(2);
+    expect_color_near(pixel_at(second, 8, 8), kFrameColors[2]);
+    const FrameData fifth = render_frame(5);
+    expect_color_near(pixel_at(fifth, 8, 8), kFrameColors[5]);
+    const FrameData cached_second = render_frame(2);
+    EXPECT_EQ(cached_second.source_frame, 2);
+    expect_color_near(pixel_at(cached_second, 8, 8), kFrameColors[2]);
 }
 
 TEST(VideoCodecTest, EncoderNodeWritesEncodedVideoFrames) {
