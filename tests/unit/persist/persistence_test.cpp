@@ -1,10 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "persist/migration.h"
+#include "persist/sqlite_api.h"
 #include "persist/sqlite_store.h"
 #include "persist/timeline_serializer.h"
 
@@ -29,6 +33,173 @@ public:
 private:
     std::filesystem::path path_;
 };
+
+class ByteWriter {
+public:
+    void u8(std::uint8_t value) {
+        bytes_.push_back(value);
+    }
+    void u32(std::uint32_t value) {
+        for (int index = 0; index < 4; ++index) {
+            bytes_.push_back(static_cast<std::uint8_t>(value >> (index * 8)));
+        }
+    }
+    void u64(std::uint64_t value) {
+        for (int index = 0; index < 8; ++index) {
+            bytes_.push_back(static_cast<std::uint8_t>(value >> (index * 8)));
+        }
+    }
+    void i64(std::int64_t value) {
+        u64(static_cast<std::uint64_t>(value));
+    }
+    void boolean(bool value) {
+        u8(value ? 1U : 0U);
+    }
+    void string(const std::string& value) {
+        u32(static_cast<std::uint32_t>(value.size()));
+        bytes_.insert(bytes_.end(), value.begin(), value.end());
+    }
+    void raw(const std::vector<std::uint8_t>& value) {
+        bytes_.insert(bytes_.end(), value.begin(), value.end());
+    }
+    [[nodiscard]] std::vector<std::uint8_t> finish() {
+        return std::move(bytes_);
+    }
+
+private:
+    std::vector<std::uint8_t> bytes_{};
+};
+
+std::vector<std::uint8_t> make_timeline_bytes(std::uint32_t version,
+                                             std::vector<std::uint8_t> payload) {
+    ByteWriter file;
+    file.u8('R');
+    file.u8('N');
+    file.u8('L');
+    file.u8('E');
+    file.u32(static_cast<std::uint32_t>(payload.size()));
+    file.u32(version);
+    file.raw(payload);
+    return file.finish();
+}
+
+std::vector<std::uint8_t> make_legacy_v1_payload() {
+    ByteWriter payload;
+    const UUID128 timeline_id = generate_uuid_v7();
+    payload.u64(timeline_id.hi);
+    payload.u64(timeline_id.lo);
+    payload.i64(30);
+    payload.i64(1);
+    payload.u64(9);
+    payload.u32(1);
+    const UUID128 track_id = generate_uuid_v7();
+    payload.u64(track_id.hi);
+    payload.u64(track_id.lo);
+    payload.u32(static_cast<std::uint32_t>(TrackKind::Video));
+    payload.i64(1);
+    payload.boolean(true);
+    payload.string("V1");
+    payload.u32(0);
+    return make_timeline_bytes(1, payload.finish());
+}
+
+std::vector<std::uint8_t> make_legacy_v2_payload() {
+    ByteWriter payload;
+    const UUID128 timeline_id = generate_uuid_v7();
+    payload.u64(timeline_id.hi);
+    payload.u64(timeline_id.lo);
+    payload.string("legacy-project");
+    payload.i64(30);
+    payload.i64(1);
+    payload.u32(1920);
+    payload.u32(1080);
+    payload.u32(48000);
+    payload.u64(9);
+    payload.u32(1);
+    const UUID128 track_id = generate_uuid_v7();
+    payload.u64(track_id.hi);
+    payload.u64(track_id.lo);
+    payload.u32(static_cast<std::uint32_t>(TrackKind::Video));
+    payload.i64(1);
+    payload.boolean(true);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.string("V1");
+    payload.u32(1);
+    const UUID128 clip_id = generate_uuid_v7();
+    payload.u64(clip_id.hi);
+    payload.u64(clip_id.lo);
+    payload.string("legacy clip");
+    payload.u8(0);
+    const UUID128 media_id = generate_uuid_v7();
+    payload.u64(media_id.hi);
+    payload.u64(media_id.lo);
+    payload.string("media/legacy.mov");
+    payload.u64(1024);
+    payload.i64(2048);
+    payload.u64(0x55ULL);
+    payload.u32(0);
+    payload.u32(1920);
+    payload.u32(1080);
+    payload.u32(static_cast<std::uint32_t>(PixelFormat::RGBA8Unorm));
+    payload.u32(48000);
+    payload.boolean(false);
+    payload.i64(30);
+    payload.i64(1);
+    payload.i64(0);
+    payload.i64(60);
+    payload.i64(0);
+    payload.i64(60);
+    payload.i64(1);
+    payload.i64(1);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.u32(0);
+    payload.u32(0);
+    return make_timeline_bytes(2, payload.finish());
+}
+
+base::Result<std::int64_t> read_user_version(const std::filesystem::path& path) {
+    constexpr int kSqliteRow = 100;
+    constexpr int kOpenReadWrite = 0x00000002;
+    constexpr int kOpenCreate = 0x00000004;
+    constexpr int kOpenFullMutex = 0x00010000;
+    auto api_result = sqlite_api();
+    if (!api_result.ok()) {
+        return api_result.status();
+    }
+    const SqliteApi* api = api_result.value();
+    ::sqlite3* db = nullptr;
+    const std::string path_string = path.string();
+    if (api->open_v2(path_string.c_str(), &db,
+                     kOpenReadWrite | kOpenCreate | kOpenFullMutex, nullptr) != 0 ||
+        db == nullptr) {
+        if (db != nullptr) {
+            api->close(db);
+        }
+        return base::Status::error(base::ErrorCode::kIoError,
+                                   "failed to open test database");
+    }
+    ::sqlite3_stmt* statement = nullptr;
+    std::int64_t version = -1;
+    if (api->prepare_v2(db, "PRAGMA user_version;", -1, &statement, nullptr) != 0 ||
+        statement == nullptr) {
+        if (statement != nullptr) {
+            api->finalize(statement);
+        }
+        api->close(db);
+        return base::Status::error(base::ErrorCode::kIoError,
+                                   "failed to prepare user_version query");
+    }
+    if (api->step(statement) == kSqliteRow) {
+        version = static_cast<std::int64_t>(api->column_int64(statement, 0));
+    }
+    api->finalize(statement);
+    api->close(db);
+    return version;
+}
 
 Timeline rich_timeline() {
     Timeline timeline;
@@ -90,6 +261,10 @@ Timeline rich_timeline() {
     audio.kind = TrackKind::Audio;
     audio.layer = 0;
     audio.name = "A1";
+    audio.parent_id = video.id;
+    audio.link_state = TrackLinkState::Linked;
+    audio.linked_track_id = video.id;
+    audio.locked = true;
     audio.enabled = false;
     Clip nested;
     nested.id = generate_uuid_v7();
@@ -99,6 +274,32 @@ Timeline rich_timeline() {
     nested.timeline_range = FrameRange{0, 50};
     audio.clips.push_back(nested);
     timeline.tracks.push_back(audio);
+
+    Track effect_track;
+    effect_track.id = generate_uuid_v7();
+    effect_track.kind = TrackKind::Effect;
+    effect_track.layer = 2;
+    effect_track.name = "F1";
+    effect_track.parent_id = video.id;
+    Effect track_effect;
+    track_effect.id = generate_uuid_v7();
+    track_effect.type = EffectType::Brightness;
+    track_effect.active_range = FrameRange{0, 0};
+    track_effect.params.set("brightness", 0.5F);
+    effect_track.effects.push_back(track_effect);
+    timeline.tracks.push_back(effect_track);
+
+    Track algorithm_track;
+    algorithm_track.id = generate_uuid_v7();
+    algorithm_track.kind = TrackKind::Algorithm;
+    algorithm_track.layer = 3;
+    algorithm_track.name = "G1";
+    algorithm_track.parent_id = video.id;
+    Effect algorithm_effect;
+    algorithm_effect.id = generate_uuid_v7();
+    algorithm_effect.type = EffectType::ModelSegmentation;
+    algorithm_track.effects.push_back(algorithm_effect);
+    timeline.tracks.push_back(algorithm_track);
     return timeline;
 }
 
@@ -132,11 +333,38 @@ TEST(TimelineSerializerTest, RejectsCorruptedOrTruncatedInput) {
     EXPECT_FALSE(deserialize_timeline(garbage).ok());
 }
 
+TEST(TimelineSerializerTest, LoadsLegacySchemaV1WithFlatDefaults) {
+    auto decoded = deserialize_timeline(make_legacy_v1_payload());
+    ASSERT_TRUE(decoded.ok()) << decoded.status().message();
+    ASSERT_EQ(decoded.value().tracks.size(), 1U);
+    const Track& track = decoded.value().tracks.front();
+    EXPECT_EQ(track.kind, TrackKind::Video);
+    EXPECT_EQ(track.name, "V1");
+    EXPECT_FALSE(track.parent_id.has_value());
+    EXPECT_EQ(track.link_state, TrackLinkState::None);
+    EXPECT_FALSE(track.linked_track_id.has_value());
+    EXPECT_TRUE(track.effects.empty());
+}
+
+TEST(TimelineSerializerTest, LoadsLegacySchemaV2WithoutHierarchyFields) {
+    auto decoded = deserialize_timeline(make_legacy_v2_payload());
+    ASSERT_TRUE(decoded.ok()) << decoded.status().message();
+    ASSERT_EQ(decoded.value().tracks.size(), 1U);
+    const Track& track = decoded.value().tracks.front();
+    EXPECT_EQ(track.name, "V1");
+    EXPECT_FALSE(track.parent_id.has_value());
+    EXPECT_EQ(track.link_state, TrackLinkState::None);
+    EXPECT_FALSE(track.linked_track_id.has_value());
+    EXPECT_TRUE(track.effects.empty());
+    ASSERT_EQ(track.clips.size(), 1U);
+    EXPECT_EQ(track.clips.front().name, "legacy clip");
+}
+
 TEST(TimelineSerializerTest, RejectsNewerSchemaVersion) {
     const auto bytes = serialize_timeline(rich_timeline());
     ASSERT_TRUE(bytes.ok());
     std::vector<std::uint8_t> newer = bytes.value();
-    newer[8] = static_cast<std::uint8_t>(kCurrentSchemaVersion + 5);
+    newer[8] = static_cast<std::uint8_t>(kCurrentTimelineSchemaVersion + 5);
     auto result = deserialize_timeline(newer);
     EXPECT_FALSE(result.ok());
     EXPECT_EQ(result.status().code(), base::ErrorCode::kNotSupported);
@@ -152,16 +380,21 @@ TEST(MigrationChainTest, MigratesPayloadToCurrentVersion) {
                             payload.push_back(0x02);
                             return base::Result<std::vector<std::uint8_t>>(std::move(payload));
                         }});
+    chain.add(Migration{2, 3, [](std::vector<std::uint8_t> payload) {
+                            payload.push_back(0x03);
+                            return base::Result<std::vector<std::uint8_t>>(std::move(payload));
+                        }});
     auto migrated = chain.migrate(0, {0xAA});
     ASSERT_TRUE(migrated.ok());
-    EXPECT_EQ(migrated.value(), (std::vector<std::uint8_t>{0xAA, 0x01, 0x02}));
-    EXPECT_EQ(chain.current_version(), 2);
+    EXPECT_EQ(migrated.value(), (std::vector<std::uint8_t>{0xAA, 0x01, 0x02, 0x03}));
+    EXPECT_EQ(chain.current_version(), kCurrentTimelineSchemaVersion);
+    EXPECT_EQ(chain.current_version(), 3);
 
-    auto current = chain.migrate(2, {0xAA});
+    auto current = chain.migrate(3, {0xAA});
     ASSERT_TRUE(current.ok());
     EXPECT_EQ(current.value(), (std::vector<std::uint8_t>{0xAA}));
 
-    auto newer = chain.migrate(3, {0xAA});
+    auto newer = chain.migrate(4, {0xAA});
     EXPECT_FALSE(newer.ok());
     EXPECT_EQ(newer.status().code(), base::ErrorCode::kNotSupported);
 
@@ -229,6 +462,38 @@ TEST(SqliteStoreTest, RoundTripsMediaKeyframes) {
     auto missing = store->load_media_keyframes("media-missing");
     ASSERT_TRUE(missing.ok());
     EXPECT_EQ(missing.value().size(), 0U);
+}
+
+TEST(SqliteStoreTest, KeepsSqliteContainerVersionTwoForTimelineSchemaV3) {
+    EXPECT_EQ(kCurrentDatabaseSchemaVersion, 2);
+    EXPECT_EQ(kCurrentTimelineSchemaVersion, 3);
+    TempDir directory;
+    const auto db_path = directory.path() / "container.db";
+    auto store_result = SqliteStore::open(db_path);
+    ASSERT_TRUE(store_result.ok());
+    auto store = std::move(store_result).value();
+    auto version = read_user_version(db_path);
+    ASSERT_TRUE(version.ok()) << version.status().message();
+    EXPECT_EQ(version.value(), 2);
+
+    Timeline timeline = rich_timeline();
+    ASSERT_TRUE(store->save_snapshot(timeline).ok());
+    auto loaded = store->load_snapshot(timeline.id);
+    ASSERT_TRUE(loaded.ok()) << loaded.status().message();
+    EXPECT_EQ(*loaded.value(), timeline);
+
+    store.reset();
+    auto reopened = SqliteStore::open(db_path);
+    ASSERT_TRUE(reopened.ok()) << reopened.status().message();
+    version = read_user_version(db_path);
+    ASSERT_TRUE(version.ok());
+    EXPECT_EQ(version.value(), 2);
+
+    ASSERT_TRUE(reopened.value()->execute_for_tests("PRAGMA user_version = 3;").ok());
+    reopened.value().reset();
+    auto rejected = SqliteStore::open(db_path);
+    EXPECT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.status().code(), base::ErrorCode::kNotSupported);
 }
 
 TEST(SqliteStoreTest, RejectsNewerDatabaseSchemaVersion) {

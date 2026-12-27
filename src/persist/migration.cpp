@@ -9,7 +9,7 @@ void MigrationChain::add(Migration migration) {
 }
 
 int MigrationChain::current_version() const noexcept {
-    int version = kCurrentSchemaVersion;
+    int version = kCurrentTimelineSchemaVersion;
     for (const Migration& migration : migrations_) {
         if (migration.to_version > version) {
             version = migration.to_version;

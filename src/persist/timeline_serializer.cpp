@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <optional>
 #include <string>
 
 namespace rookie::nle {
@@ -169,6 +170,33 @@ bool read_range(Reader& reader, FrameRange& range) {
         return false;
     }
     range = FrameRange{start, duration};
+    return true;
+}
+
+void write_optional_uuid(Writer& writer, const std::optional<UUID128>& id) {
+    if (id.has_value()) {
+        writer.u8(1);
+        writer.u64(id->hi);
+        writer.u64(id->lo);
+    } else {
+        writer.u8(0);
+    }
+}
+
+bool read_optional_uuid(Reader& reader, std::optional<UUID128>& id) {
+    std::uint8_t present = 0;
+    if (!reader.u8(present) || present > 1) {
+        return false;
+    }
+    if (present == 0) {
+        id.reset();
+        return true;
+    }
+    UUID128 value;
+    if (!reader.u64(value.hi) || !reader.u64(value.lo)) {
+        return false;
+    }
+    id = value;
     return true;
 }
 
@@ -341,6 +369,26 @@ bool read_media(Reader& reader, MediaRef& media, bool has_media_id) {
     return true;
 }
 
+void write_effect(Writer& writer, const Effect& effect) {
+    writer.u64(effect.id.hi);
+    writer.u64(effect.id.lo);
+    writer.u32(static_cast<std::uint32_t>(effect.type));
+    write_range(writer, effect.active_range);
+    write_param_set(writer, effect.params);
+}
+
+bool read_effect(Reader& reader, Effect& effect) {
+    std::uint32_t type = 0;
+    if (!reader.u64(effect.id.hi) || !reader.u64(effect.id.lo) ||
+        !reader.u32(type) || type > static_cast<std::uint32_t>(EffectType::Sticker) ||
+        !read_range(reader, effect.active_range) ||
+        !read_param_set(reader, effect.params)) {
+        return false;
+    }
+    effect.type = static_cast<EffectType>(type);
+    return true;
+}
+
 void write_timeline_payload(Writer& writer, const Timeline& timeline) {
     write_reason(writer, timeline);
     writer.u32(static_cast<std::uint32_t>(timeline.tracks.size()));
@@ -354,6 +402,13 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
         writer.boolean(track.muted);
         writer.boolean(track.solo);
         writer.string(track.name);
+        write_optional_uuid(writer, track.parent_id);
+        writer.u32(static_cast<std::uint32_t>(track.link_state));
+        write_optional_uuid(writer, track.linked_track_id);
+        writer.u32(static_cast<std::uint32_t>(track.effects.size()));
+        for (const Effect& effect : track.effects) {
+            write_effect(writer, effect);
+        }
         writer.u32(static_cast<std::uint32_t>(track.clips.size()));
         for (const Clip& clip : track.clips) {
             writer.u64(clip.id.hi);
@@ -378,11 +433,7 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
             writer.boolean(clip.flags.baked);
             writer.u32(static_cast<std::uint32_t>(clip.effects.size()));
             for (const Effect& effect : clip.effects) {
-                writer.u64(effect.id.hi);
-                writer.u64(effect.id.lo);
-                writer.u32(static_cast<std::uint32_t>(effect.type));
-                write_range(writer, effect.active_range);
-                write_param_set(writer, effect.params);
+                write_effect(writer, effect);
             }
             writer.u32(static_cast<std::uint32_t>(clip.transitions.size()));
             for (const Transition& transition : clip.transitions) {
@@ -400,6 +451,7 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
 bool read_timeline_payload(Reader& reader, Timeline& timeline,
                            std::uint32_t schema_version) {
     const bool has_metadata = schema_version >= 2;
+    const bool has_hierarchy = schema_version >= 3;
     if (!reader.u64(timeline.id.hi) || !reader.u64(timeline.id.lo)) {
         return false;
     }
@@ -431,15 +483,39 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
         std::uint32_t clip_count = 0;
         std::int64_t layer = 0;
         if (!reader.u64(track.id.hi) || !reader.u64(track.id.lo) || !reader.u32(kind) ||
-            kind > static_cast<std::uint32_t>(TrackKind::Subtitle) ||
+            kind > static_cast<std::uint32_t>(TrackKind::Algorithm) ||
             !reader.i64(layer) || !reader.boolean(track.enabled) ||
             (has_metadata && (!reader.boolean(track.locked) ||
                               !reader.boolean(track.muted) || !reader.boolean(track.solo))) ||
-            !reader.string(track.name) || !reader.count(clip_count)) {
+            !reader.string(track.name)) {
             return false;
         }
         track.kind = static_cast<TrackKind>(kind);
         track.layer = static_cast<int>(layer);
+        if (has_hierarchy) {
+            std::uint32_t link_state = 0;
+            std::uint32_t effect_count = 0;
+            if (!read_optional_uuid(reader, track.parent_id) ||
+                !reader.u32(link_state) ||
+                link_state > static_cast<std::uint32_t>(TrackLinkState::Detached) ||
+                !read_optional_uuid(reader, track.linked_track_id) ||
+                !reader.count(effect_count)) {
+                return false;
+            }
+            track.link_state = static_cast<TrackLinkState>(link_state);
+            track.effects.reserve(effect_count);
+            for (std::uint32_t effect_index = 0; effect_index < effect_count;
+                 ++effect_index) {
+                Effect effect;
+                if (!read_effect(reader, effect)) {
+                    return false;
+                }
+                track.effects.push_back(std::move(effect));
+            }
+        }
+        if (!reader.count(clip_count)) {
+            return false;
+        }
         track.clips.reserve(clip_count);
         for (std::uint32_t clip_index = 0; clip_index < clip_count; ++clip_index) {
             Clip clip;
@@ -478,15 +554,9 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
             for (std::uint32_t effect_index = 0; effect_index < effect_count;
                  ++effect_index) {
                 Effect effect;
-                std::uint32_t type = 0;
-                if (!reader.u64(effect.id.hi) || !reader.u64(effect.id.lo) ||
-                    !reader.u32(type) ||
-                    type > static_cast<std::uint32_t>(EffectType::Sticker) ||
-                    !read_range(reader, effect.active_range) ||
-                    !read_param_set(reader, effect.params)) {
+                if (!read_effect(reader, effect)) {
                     return false;
                 }
-                effect.type = static_cast<EffectType>(type);
                 clip.effects.push_back(std::move(effect));
             }
             std::uint32_t transition_count = 0;
@@ -531,7 +601,7 @@ base::Result<std::vector<std::uint8_t>> serialize_timeline(const Timeline& timel
     writer.u8('L');
     writer.u8('E');
     writer.u32(static_cast<std::uint32_t>(payload.size()));
-    writer.u32(static_cast<std::uint32_t>(kCurrentSchemaVersion));
+    writer.u32(static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion));
     writer.raw(payload);
     return writer.finish();
 }
@@ -557,29 +627,29 @@ base::Result<Timeline> deserialize_timeline(std::span<const std::uint8_t> bytes,
         return base::Status::error(base::ErrorCode::kInvalidArgument,
                                    "timeline payload size mismatch");
     }
-    if (version > static_cast<std::uint32_t>(kCurrentSchemaVersion)) {
+    if (version > static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion)) {
         return base::Status::errorf(
             base::ErrorCode::kNotSupported,
             "timeline schema version {} is newer than supported version {}", version,
-            kCurrentSchemaVersion);
+            kCurrentTimelineSchemaVersion);
     }
     std::vector<std::uint8_t> payload(bytes.begin() + 12, bytes.end());
     std::uint32_t read_version = version;
-    if (version < static_cast<std::uint32_t>(kCurrentSchemaVersion)) {
+    if (version < static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion)) {
         if (migrations != nullptr) {
             auto migrated = migrations->migrate(static_cast<int>(version), std::move(payload));
             if (!migrated.ok()) {
                 return migrated.status();
             }
             payload = std::move(migrated).value();
-            read_version = static_cast<std::uint32_t>(kCurrentSchemaVersion);
-        } else if (version == 1) {
-            read_version = 1;
+            read_version = static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion);
+        } else if (version == 1 || version == 2) {
+            read_version = version;
         } else {
             return base::Status::errorf(
                 base::ErrorCode::kNotImplemented,
                 "timeline schema version {} requires migration to {}", version,
-                kCurrentSchemaVersion);
+                kCurrentTimelineSchemaVersion);
         }
     }
 

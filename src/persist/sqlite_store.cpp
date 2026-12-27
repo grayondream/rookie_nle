@@ -331,13 +331,13 @@ base::Result<std::unique_ptr<SqliteStore>> SqliteStore::open(const std::filesyst
             schema_version = static_cast<int>(api->column_int64(statement.get(), 0));
         }
     }
-    if (schema_version > kCurrentSchemaVersion) {
+    if (schema_version > kCurrentDatabaseSchemaVersion) {
         return base::Status::errorf(
             base::ErrorCode::kNotSupported,
             "database schema version {} is newer than supported version {}", schema_version,
-            kCurrentSchemaVersion);
+            kCurrentDatabaseSchemaVersion);
     }
-    if (schema_version < kCurrentSchemaVersion) {
+    if (schema_version < kCurrentDatabaseSchemaVersion) {
         std::error_code error;
         if (std::filesystem::exists(path, error) && !error) {
             const auto backup = path.string() + ".bak";
@@ -386,7 +386,8 @@ base::Status SqliteStore::initialize_schema() {
     if (!status.ok()) {
         return status;
     }
-    return exec_locked("PRAGMA user_version = " + std::to_string(kCurrentSchemaVersion) + ";");
+    return exec_locked("PRAGMA user_version = " +
+                       std::to_string(kCurrentDatabaseSchemaVersion) + ";");
 }
 
 base::Status SqliteStore::execute_for_tests(const std::string& sql) {
