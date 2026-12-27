@@ -1253,5 +1253,380 @@ TEST(PublicApiTest, InsertClipCreatesLinkedChildAudioTrackAndDetaches) {
     EXPECT_EQ(snapshot.value().tracks.size(), 3U);
 }
 
+TEST(PublicApiTest, TimelineServiceHierarchySnapshotReflectsTreeAndLinks) {
+    TempDir directory;
+    const auto media_path = directory.path() / "clip.mp4";
+    write_dummy_file(media_path, "dummy-media-bytes");
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const MediaId media_id = import_dummy_media(*session, media_path);
+
+    auto v1_result = session->edit().submit(AddTrackCommand{TrackKind::Video, 5, "V1"});
+    ASSERT_TRUE(v1_result.ok()) << v1_result.status().message();
+    const TrackId v1 = v1_result.value().affected[0];
+    auto v2_result = session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V2"});
+    ASSERT_TRUE(v2_result.ok()) << v2_result.status().message();
+    const TrackId v2 = v2_result.value().affected[0];
+
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 2;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    ASSERT_GE(grade_result.value().affected.size(), 2U);
+    const TrackId grade = grade_result.value().affected[0];
+    const EffectId initial_effect = grade_result.value().affected[1];
+
+    auto linked_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 1, "Linked Audio", v1});
+    ASSERT_TRUE(linked_result.ok()) << linked_result.status().message();
+    const TrackId linked_audio = linked_result.value().affected[0];
+
+    auto detached_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 3, "Detached Audio", v1});
+    ASSERT_TRUE(detached_result.ok()) << detached_result.status().message();
+    const TrackId detached_audio = detached_result.value().affected[0];
+    ASSERT_TRUE(session->edit().submit(DetachAudioTrackCommand{detached_audio}).ok());
+
+    InsertClipCommand insert;
+    insert.track = v1;
+    insert.media = media_id;
+    insert.timeline_range = FrameRange{0, 10};
+    insert.source_range = FrameRange{0, 10};
+    insert.name = "First";
+    auto first = session->edit().submit(insert);
+    ASSERT_TRUE(first.ok()) << first.status().message();
+    const ClipId first_clip = first.value().affected[0];
+
+    AddEffectCommand clip_effect_command;
+    clip_effect_command.clip = first_clip;
+    clip_effect_command.type = EffectType::Brightness;
+    clip_effect_command.params["brightness"] = 0.25F;
+    auto clip_effect_result = session->edit().submit(clip_effect_command);
+    ASSERT_TRUE(clip_effect_result.ok()) << clip_effect_result.status().message();
+    const EffectId clip_effect = clip_effect_result.value().affected[0];
+
+    AddTransitionCommand transition_command;
+    transition_command.clip = first_clip;
+    transition_command.boundary = Boundary::Out;
+    transition_command.kind = TransKind::CrossDissolve;
+    transition_command.duration = 4;
+    auto transition_result = session->edit().submit(transition_command);
+    ASSERT_TRUE(transition_result.ok()) << transition_result.status().message();
+    const TransitionId transition_id = transition_result.value().affected[0];
+
+    const TimelineId inner_id = generate_uuid_v7();
+    InsertClipCommand nested_insert;
+    nested_insert.track = v1;
+    nested_insert.nested_timeline = inner_id;
+    nested_insert.timeline_range = FrameRange{20, 10};
+    nested_insert.source_range = FrameRange{0, 10};
+    nested_insert.name = "Nested Clip";
+    nested_insert.link_audio = false;
+    auto nested_result = session->edit().submit(nested_insert);
+    ASSERT_TRUE(nested_result.ok()) << nested_result.status().message();
+    ASSERT_EQ(nested_result.value().affected.size(), 1U);
+    const ClipId nested_clip = nested_result.value().affected[0];
+
+    AddTrackEffectCommand add_invert;
+    add_invert.track = grade;
+    add_invert.type = EffectType::Invert;
+    add_invert.active_range = FrameRange{2, 3};
+    auto invert_result = session->edit().submit(add_invert);
+    ASSERT_TRUE(invert_result.ok()) << invert_result.status().message();
+    ASSERT_EQ(invert_result.value().affected.size(), 2U);
+    const EffectId invert_effect = invert_result.value().affected[0];
+
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok()) << snapshot.status().message();
+    const TimelineSnapshot& flat = snapshot.value();
+    ASSERT_EQ(flat.tracks.size(), 5U);
+    EXPECT_EQ(flat.tracks[0].id, v1);
+    EXPECT_EQ(flat.tracks[0].index, 0);
+    EXPECT_FALSE(flat.tracks[0].parent_id.has_value());
+    EXPECT_EQ(flat.tracks[0].name, "V1");
+    ASSERT_EQ(flat.tracks[0].children.size(), 2U);
+    EXPECT_EQ(flat.tracks[0].children[0].id, grade);
+    EXPECT_EQ(flat.tracks[0].children[0].index, 1);
+    EXPECT_EQ(flat.tracks[0].children[0].parent_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(flat.tracks[0].children[0].kind, TrackKind::Effect);
+    ASSERT_EQ(flat.tracks[0].children[0].effects.size(), 2U);
+    EXPECT_EQ(flat.tracks[0].children[0].effects[0].id, initial_effect);
+    EXPECT_EQ(flat.tracks[0].children[0].effects[0].display_name, "Brightness");
+    EXPECT_EQ(flat.tracks[0].children[0].effects[0].active_range, (FrameRange{0, 30}));
+    EXPECT_EQ(flat.tracks[0].children[0].effects[1].id, invert_effect);
+    EXPECT_EQ(flat.tracks[0].children[0].effects[1].display_name, "Invert");
+    EXPECT_EQ(flat.tracks[0].children[0].effects[1].active_range, (FrameRange{2, 3}));
+    EXPECT_EQ(flat.tracks[0].children[1].id, linked_audio);
+    EXPECT_EQ(flat.tracks[0].children[1].index, 2);
+    EXPECT_EQ(flat.tracks[0].children[1].parent_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(flat.tracks[0].children[1].link_state, TrackLinkState::Linked);
+    EXPECT_EQ(flat.tracks[0].children[1].linked_track_id, std::optional<TrackId>{v1});
+    EXPECT_TRUE(flat.tracks[0].children[1].children.empty());
+
+    EXPECT_EQ(flat.tracks[1].id, grade);
+    EXPECT_EQ(flat.tracks[1].index, 1);
+    EXPECT_EQ(flat.tracks[1].parent_id, std::optional<TrackId>{v1});
+    ASSERT_EQ(flat.tracks[1].effects.size(), 2U);
+    EXPECT_EQ(flat.tracks[1].effects[0].active_range, (FrameRange{0, 30}));
+    EXPECT_EQ(flat.tracks[2].id, linked_audio);
+    EXPECT_EQ(flat.tracks[2].index, 2);
+    EXPECT_EQ(flat.tracks[2].link_state, TrackLinkState::Linked);
+    EXPECT_EQ(flat.tracks[2].linked_track_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(flat.tracks[3].id, detached_audio);
+    EXPECT_EQ(flat.tracks[3].index, 3);
+    EXPECT_FALSE(flat.tracks[3].parent_id.has_value());
+    EXPECT_EQ(flat.tracks[3].link_state, TrackLinkState::Detached);
+    EXPECT_EQ(flat.tracks[3].linked_track_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(flat.tracks[4].id, v2);
+    EXPECT_EQ(flat.tracks[4].index, 4);
+    EXPECT_TRUE(flat.tracks[4].children.empty());
+
+    ASSERT_EQ(flat.tracks[0].clips.size(), 2U);
+    EXPECT_EQ(flat.tracks[0].clips[0].id, first_clip);
+    ASSERT_EQ(flat.tracks[0].clips[0].effects.size(), 1U);
+    EXPECT_EQ(flat.tracks[0].clips[0].effects[0].id, clip_effect);
+    EXPECT_EQ(flat.tracks[0].clips[0].effects[0].display_name, "Brightness");
+    EXPECT_EQ(flat.tracks[0].clips[0].effects[0].active_range, (FrameRange{0, 10}));
+    ASSERT_EQ(flat.tracks[0].clips[0].transitions.size(), 1U);
+    EXPECT_EQ(flat.tracks[0].clips[0].transitions[0].id, transition_id);
+    EXPECT_EQ(flat.tracks[0].clips[1].id, nested_clip);
+
+    auto hierarchy = session->timeline().hierarchy();
+    ASSERT_TRUE(hierarchy.ok()) << hierarchy.status().message();
+    const TimelineHierarchySnapshot& tree = hierarchy.value();
+    EXPECT_EQ(tree.id, flat.id);
+    EXPECT_EQ(tree.version, flat.version);
+    EXPECT_FALSE(tree.preview);
+    EXPECT_EQ(tree.frame_rate, flat.frame_rate);
+    EXPECT_EQ(tree.duration, flat.duration);
+    ASSERT_EQ(tree.roots.size(), 3U);
+    const TimelineHierarchyNode& v1_root = tree.roots[0];
+    EXPECT_EQ(v1_root.id, v1);
+    EXPECT_EQ(v1_root.kind, "video_track");
+    EXPECT_EQ(v1_root.name, "V1");
+    EXPECT_TRUE(v1_root.parent_id.is_nil());
+    EXPECT_EQ(v1_root.depth, 0);
+    EXPECT_TRUE(v1_root.expandable);
+    EXPECT_TRUE(v1_root.has_children);
+    EXPECT_EQ(v1_root.link_state, TrackLinkState::None);
+    EXPECT_FALSE(v1_root.linked_origin_id.has_value());
+
+    auto find_child = [](const TimelineHierarchyNode& parent,
+                         const UUID128& id) -> const TimelineHierarchyNode* {
+        for (const TimelineHierarchyNode& child : parent.children) {
+            if (child.id == id) {
+                return &child;
+            }
+        }
+        return nullptr;
+    };
+
+    const TimelineHierarchyNode* grade_node = find_child(v1_root, grade);
+    ASSERT_NE(grade_node, nullptr);
+    EXPECT_EQ(grade_node->kind, "effect_track");
+    EXPECT_EQ(grade_node->name, "Grade");
+    EXPECT_EQ(grade_node->parent_id, v1);
+    EXPECT_EQ(grade_node->depth, 1);
+    EXPECT_TRUE(grade_node->expandable);
+    EXPECT_TRUE(grade_node->has_children);
+    ASSERT_EQ(grade_node->children.size(), 2U);
+    EXPECT_EQ(grade_node->children[0].id, initial_effect);
+    EXPECT_EQ(grade_node->children[0].kind, "effect");
+    EXPECT_EQ(grade_node->children[0].name, "Brightness");
+    EXPECT_EQ(grade_node->children[0].parent_id, grade);
+    EXPECT_EQ(grade_node->children[0].depth, 2);
+    EXPECT_FALSE(grade_node->children[0].expandable);
+    EXPECT_EQ(grade_node->children[1].id, invert_effect);
+    EXPECT_EQ(grade_node->children[1].kind, "effect");
+    EXPECT_EQ(grade_node->children[1].name, "Invert");
+    EXPECT_EQ(grade_node->children[1].parent_id, grade);
+    EXPECT_EQ(grade_node->children[1].depth, 2);
+
+    const TimelineHierarchyNode* audio_node = find_child(v1_root, linked_audio);
+    ASSERT_NE(audio_node, nullptr);
+    EXPECT_EQ(audio_node->kind, "audio_track");
+    EXPECT_EQ(audio_node->parent_id, v1);
+    EXPECT_EQ(audio_node->depth, 1);
+    EXPECT_EQ(audio_node->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(audio_node->linked_origin_id, std::optional<UUID128>{v1});
+    EXPECT_FALSE(audio_node->expandable);
+    EXPECT_FALSE(audio_node->has_children);
+
+    const TimelineHierarchyNode* clip_node = find_child(v1_root, first_clip);
+    ASSERT_NE(clip_node, nullptr);
+    EXPECT_EQ(clip_node->kind, "clip");
+    EXPECT_EQ(clip_node->name, "First");
+    EXPECT_EQ(clip_node->parent_id, v1);
+    EXPECT_EQ(clip_node->depth, 1);
+    EXPECT_TRUE(clip_node->expandable);
+    EXPECT_TRUE(clip_node->has_children);
+    const TimelineHierarchyNode* clip_effect_node =
+        find_child(*clip_node, clip_effect);
+    ASSERT_NE(clip_effect_node, nullptr);
+    EXPECT_EQ(clip_effect_node->kind, "effect");
+    EXPECT_EQ(clip_effect_node->name, "Brightness");
+    EXPECT_EQ(clip_effect_node->parent_id, first_clip);
+    EXPECT_EQ(clip_effect_node->depth, 2);
+    EXPECT_FALSE(clip_effect_node->has_children);
+    const TimelineHierarchyNode* transition_node =
+        find_child(*clip_node, transition_id);
+    ASSERT_NE(transition_node, nullptr);
+    EXPECT_EQ(transition_node->kind, "transition");
+    EXPECT_EQ(transition_node->name, "Cross Dissolve");
+    EXPECT_EQ(transition_node->parent_id, first_clip);
+    EXPECT_EQ(transition_node->depth, 2);
+    EXPECT_FALSE(transition_node->expandable);
+
+    const TimelineHierarchyNode* nested_node = find_child(v1_root, nested_clip);
+    ASSERT_NE(nested_node, nullptr);
+    EXPECT_EQ(nested_node->kind, "nested_timeline");
+    EXPECT_EQ(nested_node->name, inner_id.to_string());
+    EXPECT_EQ(nested_node->parent_id, v1);
+    EXPECT_EQ(nested_node->depth, 1);
+    EXPECT_FALSE(nested_node->expandable);
+    EXPECT_FALSE(nested_node->has_children);
+    EXPECT_TRUE(nested_node->children.empty());
+
+    const TimelineHierarchyNode& detached_root = tree.roots[1];
+    EXPECT_EQ(detached_root.id, detached_audio);
+    EXPECT_EQ(detached_root.kind, "audio_track");
+    EXPECT_EQ(detached_root.name, "Detached Audio");
+    EXPECT_EQ(detached_root.depth, 0);
+    EXPECT_EQ(detached_root.link_state, TrackLinkState::Detached);
+    EXPECT_EQ(detached_root.linked_origin_id, std::optional<UUID128>{v1});
+    EXPECT_FALSE(detached_root.expandable);
+    const TimelineHierarchyNode& v2_root = tree.roots[2];
+    EXPECT_EQ(v2_root.id, v2);
+    EXPECT_EQ(v2_root.kind, "video_track");
+    EXPECT_EQ(v2_root.depth, 0);
+    EXPECT_FALSE(v2_root.expandable);
+    EXPECT_FALSE(v2_root.has_children);
+
+    std::vector<TimelineHierarchyRow> flattened;
+    auto flatten = [](auto&& self, const std::vector<TimelineHierarchyNode>& nodes,
+                      std::vector<TimelineHierarchyRow>& out) -> void {
+        for (const TimelineHierarchyNode& node : nodes) {
+            TimelineHierarchyRow row;
+            row.id = node.id;
+            row.parent_id = node.parent_id;
+            row.depth = node.depth;
+            row.kind = node.kind;
+            row.name = node.name;
+            row.expandable = node.expandable;
+            row.has_children = node.has_children;
+            row.link_state = node.link_state;
+            row.linked_origin_id = node.linked_origin_id;
+            out.push_back(std::move(row));
+            self(self, node.children, out);
+        }
+    };
+    flatten(flatten, tree.roots, flattened);
+    ASSERT_EQ(tree.rows.size(), flattened.size());
+    for (std::size_t index = 0; index < flattened.size(); ++index) {
+        EXPECT_EQ(tree.rows[index].id, flattened[index].id);
+        EXPECT_EQ(tree.rows[index].parent_id, flattened[index].parent_id);
+        EXPECT_EQ(tree.rows[index].depth, flattened[index].depth);
+        EXPECT_EQ(tree.rows[index].kind, flattened[index].kind);
+        EXPECT_EQ(tree.rows[index].name, flattened[index].name);
+        EXPECT_EQ(tree.rows[index].expandable, flattened[index].expandable);
+        EXPECT_EQ(tree.rows[index].has_children, flattened[index].has_children);
+        EXPECT_EQ(tree.rows[index].link_state, flattened[index].link_state);
+        EXPECT_EQ(tree.rows[index].linked_origin_id, flattened[index].linked_origin_id);
+    }
+    EXPECT_EQ(tree.rows[0].id, v1);
+    EXPECT_EQ(tree.rows[0].depth, 0);
+    EXPECT_TRUE(tree.rows[0].parent_id.is_nil());
+
+    HierarchyQuery range_query;
+    range_query.visible_range = FrameRange{0, 5};
+    auto filtered_hierarchy = session->timeline().hierarchy(range_query);
+    ASSERT_TRUE(filtered_hierarchy.ok()) << filtered_hierarchy.status().message();
+    ASSERT_FALSE(filtered_hierarchy.value().roots.empty());
+    const TimelineHierarchyNode& filtered_v1 = filtered_hierarchy.value().roots[0];
+    EXPECT_EQ(filtered_v1.id, v1);
+    EXPECT_NE(find_child(filtered_v1, first_clip), nullptr);
+    EXPECT_EQ(find_child(filtered_v1, nested_clip), nullptr);
+
+    auto layout = session->timeline().layout();
+    ASSERT_TRUE(layout.ok()) << layout.status().message();
+    const TimelineLayout& rows = layout.value();
+    ASSERT_EQ(rows.rows.size(), 5U);
+    EXPECT_EQ(rows.rows[0].track_id, v1);
+    EXPECT_EQ(rows.rows[0].index, 0);
+    EXPECT_FALSE(rows.rows[0].parent_track_id.has_value());
+    EXPECT_EQ(rows.rows[0].depth, 0);
+    EXPECT_EQ(rows.rows[0].kind, TrackKind::Video);
+    EXPECT_EQ(rows.rows[0].name, "V1");
+    EXPECT_EQ(rows.rows[0].link_state, TrackLinkState::None);
+    EXPECT_FALSE(rows.rows[0].linked_track_id.has_value());
+    EXPECT_TRUE(rows.rows[0].expandable);
+    EXPECT_EQ(rows.rows[1].track_id, grade);
+    EXPECT_EQ(rows.rows[1].index, 1);
+    EXPECT_EQ(rows.rows[1].parent_track_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(rows.rows[1].depth, 1);
+    EXPECT_EQ(rows.rows[1].kind, TrackKind::Effect);
+    EXPECT_EQ(rows.rows[1].name, "Grade");
+    EXPECT_FALSE(rows.rows[1].expandable);
+    EXPECT_EQ(rows.rows[2].track_id, linked_audio);
+    EXPECT_EQ(rows.rows[2].index, 2);
+    EXPECT_EQ(rows.rows[2].parent_track_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(rows.rows[2].depth, 1);
+    EXPECT_EQ(rows.rows[2].kind, TrackKind::Audio);
+    EXPECT_EQ(rows.rows[2].name, "Linked Audio");
+    EXPECT_EQ(rows.rows[2].link_state, TrackLinkState::Linked);
+    EXPECT_EQ(rows.rows[2].linked_track_id, std::optional<TrackId>{v1});
+    EXPECT_FALSE(rows.rows[2].expandable);
+    EXPECT_EQ(rows.rows[3].track_id, detached_audio);
+    EXPECT_EQ(rows.rows[3].index, 3);
+    EXPECT_FALSE(rows.rows[3].parent_track_id.has_value());
+    EXPECT_EQ(rows.rows[3].depth, 0);
+    EXPECT_EQ(rows.rows[3].kind, TrackKind::Audio);
+    EXPECT_EQ(rows.rows[3].name, "Detached Audio");
+    EXPECT_EQ(rows.rows[3].link_state, TrackLinkState::Detached);
+    EXPECT_EQ(rows.rows[3].linked_track_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(rows.rows[4].track_id, v2);
+    EXPECT_EQ(rows.rows[4].index, 4);
+    EXPECT_EQ(rows.rows[4].depth, 0);
+    EXPECT_EQ(rows.rows[4].kind, TrackKind::Video);
+    EXPECT_EQ(rows.rows[4].name, "V2");
+    EXPECT_FALSE(rows.rows[4].expandable);
+
+    LayoutQuery layout_query;
+    layout_query.visible_range = FrameRange{0, 5};
+    auto filtered_layout = session->timeline().layout(layout_query);
+    ASSERT_TRUE(filtered_layout.ok()) << filtered_layout.status().message();
+    ASSERT_EQ(filtered_layout.value().rows.size(), 5U);
+    ASSERT_EQ(filtered_layout.value().rows[0].clips.size(), 1U);
+    EXPECT_EQ(filtered_layout.value().rows[0].clips[0].clip_id, first_clip);
+    EXPECT_EQ(filtered_layout.value().rows[0].clips[0].effective_range,
+              (FrameRange{0, 5}));
+
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{v2, false}).ok());
+    auto hidden_hierarchy = session->timeline().hierarchy();
+    ASSERT_TRUE(hidden_hierarchy.ok()) << hidden_hierarchy.status().message();
+    ASSERT_EQ(hidden_hierarchy.value().roots.size(), 2U);
+    EXPECT_EQ(hidden_hierarchy.value().roots[0].id, v1);
+    EXPECT_EQ(hidden_hierarchy.value().roots[1].id, detached_audio);
+    HierarchyQuery hidden_query;
+    hidden_query.include_hidden = true;
+    auto visible_hierarchy = session->timeline().hierarchy(hidden_query);
+    ASSERT_TRUE(visible_hierarchy.ok()) << visible_hierarchy.status().message();
+    ASSERT_EQ(visible_hierarchy.value().roots.size(), 3U);
+    EXPECT_EQ(visible_hierarchy.value().roots[2].id, v2);
+    auto hidden_layout = session->timeline().layout();
+    ASSERT_TRUE(hidden_layout.ok()) << hidden_layout.status().message();
+    ASSERT_EQ(hidden_layout.value().rows.size(), 4U);
+    LayoutQuery all_layout_query;
+    all_layout_query.include_hidden_tracks = true;
+    auto all_layout = session->timeline().layout(all_layout_query);
+    ASSERT_TRUE(all_layout.ok()) << all_layout.status().message();
+    ASSERT_EQ(all_layout.value().rows.size(), 5U);
+    EXPECT_EQ(all_layout.value().rows[4].track_id, v2);
+}
+
 }  // namespace
 }  // namespace rookie::nle

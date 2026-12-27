@@ -122,6 +122,11 @@ struct TrackSnapshot {
     bool muted{false};
     bool solo{false};
     std::vector<ClipSnapshot> clips{};
+    std::optional<TrackId> parent_id{};
+    TrackLinkState link_state{TrackLinkState::None};
+    std::optional<TrackId> linked_track_id{};
+    std::vector<EffectSnapshot> effects{};
+    std::vector<TrackSnapshot> children{};
 };
 
 struct TimelineSnapshot {
@@ -202,6 +207,13 @@ struct TrackLayoutRow {
     TrackId track_id{};
     int index{0};
     std::vector<ClipLayoutSpan> clips{};
+    std::optional<TrackId> parent_track_id{};
+    int depth{0};
+    TrackKind kind{TrackKind::Video};
+    std::string name{};
+    TrackLinkState link_state{TrackLinkState::None};
+    std::optional<TrackId> linked_track_id{};
+    bool expandable{false};
 };
 
 struct TimelineLayout {
@@ -209,6 +221,46 @@ struct TimelineLayout {
     bool preview{false};
     Rational frame_rate{30, 1};
     std::vector<TrackLayoutRow> rows{};
+};
+
+struct HierarchyQuery {
+    std::optional<FrameRange> visible_range{};
+    bool include_hidden{false};
+};
+
+struct TimelineHierarchyNode {
+    UUID128 id{};
+    std::string kind{};
+    std::string name{};
+    UUID128 parent_id{};
+    int depth{0};
+    bool expandable{false};
+    bool has_children{false};
+    TrackLinkState link_state{TrackLinkState::None};
+    std::optional<UUID128> linked_origin_id{};
+    std::vector<TimelineHierarchyNode> children{};
+};
+
+struct TimelineHierarchyRow {
+    UUID128 id{};
+    UUID128 parent_id{};
+    int depth{0};
+    std::string kind{};
+    std::string name{};
+    bool expandable{false};
+    bool has_children{false};
+    TrackLinkState link_state{TrackLinkState::None};
+    std::optional<UUID128> linked_origin_id{};
+};
+
+struct TimelineHierarchySnapshot {
+    TimelineId id{};
+    TimelineVersion version{0};
+    bool preview{false};
+    Rational frame_rate{30, 1};
+    FrameNumber duration{0};
+    std::vector<TimelineHierarchyNode> roots{};
+    std::vector<TimelineHierarchyRow> rows{};
 };
 
 struct LayerInput {

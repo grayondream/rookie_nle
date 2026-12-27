@@ -75,6 +75,115 @@ MediaId media_snapshot_id(
     return derive_uuid(session.project_id, "media:" + media.path, 0);
 }
 
+EffectSnapshot make_effect_snapshot(const Effect& effect, FrameRange fallback) {
+    EffectSnapshot effect_snapshot;
+    effect_snapshot.id = effect.id;
+    effect_snapshot.type = effect.type;
+    effect_snapshot.display_name = effect_name(effect.type);
+    effect_snapshot.active_range =
+        effect.active_range.empty() ? fallback : effect.active_range;
+    effect_snapshot.params = snapshot_params(effect.params);
+    return effect_snapshot;
+}
+
+std::vector<const Track*> sorted_track_children(const Timeline& timeline,
+                                                const TrackId& parent_id) {
+    std::vector<const Track*> children = timeline.track_children(parent_id);
+    std::stable_sort(children.begin(), children.end(),
+                     [](const Track* lhs, const Track* rhs) {
+                         return lhs->layer > rhs->layer;
+                     });
+    return children;
+}
+
+std::vector<const Track*> sorted_root_tracks(const Timeline& timeline) {
+    std::vector<const Track*> roots;
+    roots.reserve(timeline.tracks.size());
+    for (const Track& track : timeline.tracks) {
+        if (track.parent_id.has_value() &&
+            timeline.find_track(*track.parent_id) != nullptr) {
+            continue;
+        }
+        roots.push_back(&track);
+    }
+    std::stable_sort(roots.begin(), roots.end(), [](const Track* lhs, const Track* rhs) {
+        return lhs->layer > rhs->layer;
+    });
+    return roots;
+}
+
+FrameRange track_effect_fallback(const Timeline& timeline, const Track& track) {
+    if (track.parent_id.has_value()) {
+        if (const Track* parent = timeline.find_track(*track.parent_id)) {
+            return timeline.track_content_range(*parent);
+        }
+    }
+    return timeline.track_content_range(track);
+}
+
+TrackSnapshot build_track_snapshot(
+    const Timeline& timeline, const NleSessionImpl& session,
+    const std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash>& assets,
+    const Track& track, int& next_index, std::vector<TrackSnapshot>& flat) {
+    TrackSnapshot track_snapshot;
+    track_snapshot.id = track.id;
+    track_snapshot.kind = track.kind;
+    track_snapshot.index = next_index++;
+    track_snapshot.layer = track.layer;
+    track_snapshot.name = track.name;
+    track_snapshot.enabled = track.enabled;
+    track_snapshot.locked = track.locked;
+    track_snapshot.muted = track.muted;
+    track_snapshot.solo = track.solo;
+    track_snapshot.parent_id = track.parent_id;
+    track_snapshot.link_state = track.link_state;
+    track_snapshot.linked_track_id = track.linked_track_id;
+    const FrameRange effect_fallback = track_effect_fallback(timeline, track);
+    for (const Effect& effect : track.effects) {
+        track_snapshot.effects.push_back(
+            make_effect_snapshot(effect, effect_fallback));
+    }
+    for (const Clip& clip : track.clips) {
+        ClipSnapshot clip_snapshot;
+        clip_snapshot.id = clip.id;
+        clip_snapshot.track_id = track.id;
+        clip_snapshot.name = clip_display_name(clip, session, assets);
+        if (const MediaRef* media = clip.media_source()) {
+            clip_snapshot.source =
+                MediaClipSource{media_snapshot_id(*media, session, assets)};
+        } else if (const NestedTimeline* nested = clip.nested_source()) {
+            clip_snapshot.source = NestedClipSource{nested->inner};
+        }
+        clip_snapshot.timeline_range = clip.timeline_range;
+        clip_snapshot.source_range = clip.source_range;
+        clip_snapshot.speed = clip.speed;
+        clip_snapshot.flags = clip.flags;
+        for (const Effect& effect : clip.effects) {
+            clip_snapshot.effects.push_back(
+                make_effect_snapshot(effect, clip.timeline_range));
+        }
+        for (const Transition& transition : clip.transitions) {
+            TransitionSnapshot transition_snapshot;
+            transition_snapshot.id = transition.id;
+            transition_snapshot.boundary = transition.boundary;
+            transition_snapshot.kind = transition.kind;
+            transition_snapshot.duration = transition.duration;
+            transition_snapshot.params = snapshot_params(transition.params);
+            clip_snapshot.transitions.push_back(std::move(transition_snapshot));
+        }
+        track_snapshot.clips.push_back(std::move(clip_snapshot));
+    }
+    const std::size_t slot = flat.size();
+    flat.emplace_back();
+    for (const Track* child : sorted_track_children(timeline, track.id)) {
+        track_snapshot.children.push_back(
+            build_track_snapshot(timeline, session, assets, *child, next_index,
+                                 flat));
+    }
+    flat[slot] = track_snapshot;
+    return track_snapshot;
+}
+
 TimelineSnapshot build_snapshot(const NleSessionImpl& session, const Timeline& timeline,
                                 TimelineVersion version) {
     std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash> assets;
@@ -86,67 +195,95 @@ TimelineSnapshot build_snapshot(const NleSessionImpl& session, const Timeline& t
     snapshot.version = version;
     snapshot.frame_rate = timeline.project_frame_rate;
     snapshot.duration = timeline.duration();
-
-    std::vector<const Track*> ordered;
-    ordered.reserve(timeline.tracks.size());
-    for (const Track& track : timeline.tracks) {
-        ordered.push_back(&track);
-    }
-    std::stable_sort(ordered.begin(), ordered.end(), [](const Track* lhs, const Track* rhs) {
-        return lhs->layer > rhs->layer;
-    });
-
-    int index = 0;
-    for (const Track* track : ordered) {
-        TrackSnapshot track_snapshot;
-        track_snapshot.id = track->id;
-        track_snapshot.kind = track->kind;
-        track_snapshot.index = index++;
-        track_snapshot.layer = track->layer;
-        track_snapshot.name = track->name;
-        track_snapshot.enabled = track->enabled;
-        track_snapshot.locked = track->locked;
-        track_snapshot.muted = track->muted;
-        track_snapshot.solo = track->solo;
-        for (const Clip& clip : track->clips) {
-            ClipSnapshot clip_snapshot;
-            clip_snapshot.id = clip.id;
-            clip_snapshot.track_id = track->id;
-            clip_snapshot.name = clip_display_name(clip, session, assets);
-            if (const MediaRef* media = clip.media_source()) {
-                clip_snapshot.source = MediaClipSource{media_snapshot_id(*media, session, assets)};
-            } else if (const NestedTimeline* nested = clip.nested_source()) {
-                clip_snapshot.source = NestedClipSource{nested->inner};
-            }
-            clip_snapshot.timeline_range = clip.timeline_range;
-            clip_snapshot.source_range = clip.source_range;
-            clip_snapshot.speed = clip.speed;
-            clip_snapshot.flags = clip.flags;
-            for (const Effect& effect : clip.effects) {
-                EffectSnapshot effect_snapshot;
-                effect_snapshot.id = effect.id;
-                effect_snapshot.type = effect.type;
-                effect_snapshot.display_name = effect_name(effect.type);
-                effect_snapshot.active_range = effect.active_range.empty()
-                                                   ? clip.timeline_range
-                                                   : effect.active_range;
-                effect_snapshot.params = snapshot_params(effect.params);
-                clip_snapshot.effects.push_back(std::move(effect_snapshot));
-            }
-            for (const Transition& transition : clip.transitions) {
-                TransitionSnapshot transition_snapshot;
-                transition_snapshot.id = transition.id;
-                transition_snapshot.boundary = transition.boundary;
-                transition_snapshot.kind = transition.kind;
-                transition_snapshot.duration = transition.duration;
-                transition_snapshot.params = snapshot_params(transition.params);
-                clip_snapshot.transitions.push_back(std::move(transition_snapshot));
-            }
-            track_snapshot.clips.push_back(std::move(clip_snapshot));
-        }
-        snapshot.tracks.push_back(std::move(track_snapshot));
+    int next_index = 0;
+    for (const Track* root : sorted_root_tracks(timeline)) {
+        build_track_snapshot(timeline, session, assets, *root, next_index,
+                             snapshot.tracks);
     }
     return snapshot;
+}
+
+void append_layout_clips(const Track& track, const LayoutQuery& query,
+                         TrackLayoutRow& row) {
+    for (std::size_t clip_index = 0; clip_index < track.clips.size(); ++clip_index) {
+        const Clip& clip = track.clips[clip_index];
+        FrameRange effective = clip.timeline_range;
+        if (query.visible_range.has_value()) {
+            const auto overlap = clip.timeline_range.intersect(*query.visible_range);
+            if (!overlap.has_value()) {
+                continue;
+            }
+            effective = *overlap;
+        }
+        ClipLayoutSpan span;
+        span.clip_id = clip.id;
+        span.timeline_range = clip.timeline_range;
+        span.effective_range = effective;
+        span.trim_min_range =
+            FrameRange{clip.timeline_range.start,
+                       std::min<FrameNumber>(1, clip.timeline_range.duration)};
+        const FrameNumber previous_end =
+            clip_index > 0 ? track.clips[clip_index - 1].timeline_range.end() : 0;
+        const FrameNumber next_start =
+            clip_index + 1 < track.clips.size()
+                ? track.clips[clip_index + 1].timeline_range.start
+                : clip.timeline_range.end();
+        const FrameNumber left_handle =
+            clip.media_source() != nullptr ? clip.source_range.start : 0;
+        const FrameNumber max_start =
+            std::max(previous_end, clip.timeline_range.start - left_handle);
+        span.trim_max_range = FrameRange{max_start, next_start - max_start};
+        for (const Transition& transition : clip.transitions) {
+            TransitionLayoutSpan transition_span;
+            transition_span.transition_id = transition.id;
+            bool active = false;
+            if (transition.boundary == Boundary::In) {
+                transition_span.timeline_range =
+                    FrameRange{clip.timeline_range.start, transition.duration};
+                active = clip_index > 0 &&
+                         track.clips[clip_index - 1].timeline_range.end() ==
+                             clip.timeline_range.start;
+            } else {
+                transition_span.timeline_range =
+                    FrameRange{std::max<FrameNumber>(
+                                   0, clip.timeline_range.end() - transition.duration),
+                               transition.duration};
+                active = clip_index + 1 < track.clips.size() &&
+                         track.clips[clip_index + 1].timeline_range.start ==
+                             clip.timeline_range.end();
+            }
+            transition_span.active = active && transition.duration > 0;
+            span.transitions.push_back(transition_span);
+        }
+        row.clips.push_back(std::move(span));
+    }
+}
+
+void append_layout_rows(const Timeline& timeline, const Track& track, int depth,
+                        bool parent_visible, const LayoutQuery& query,
+                        TimelineLayout& layout, int& next_index) {
+    const int row_index = next_index++;
+    const bool visible =
+        parent_visible && (track.enabled || query.include_hidden_tracks);
+    const std::vector<const Track*> children = sorted_track_children(timeline, track.id);
+    if (visible) {
+        TrackLayoutRow row;
+        row.track_id = track.id;
+        row.index = row_index;
+        row.parent_track_id = track.parent_id;
+        row.depth = depth;
+        row.kind = track.kind;
+        row.name = track.name;
+        row.link_state = track.link_state;
+        row.linked_track_id = track.linked_track_id;
+        row.expandable = !children.empty();
+        append_layout_clips(track, query, row);
+        layout.rows.push_back(std::move(row));
+    }
+    for (const Track* child : children) {
+        append_layout_rows(timeline, *child, depth + 1, visible, query, layout,
+                           next_index);
+    }
 }
 
 TimelineLayout build_layout(const Timeline& timeline, const LayoutQuery& query,
@@ -155,80 +292,168 @@ TimelineLayout build_layout(const Timeline& timeline, const LayoutQuery& query,
     layout.version = version;
     layout.preview = preview;
     layout.frame_rate = timeline.project_frame_rate;
-
-    std::vector<const Track*> ordered;
-    ordered.reserve(timeline.tracks.size());
-    for (const Track& track : timeline.tracks) {
-        ordered.push_back(&track);
-    }
-    std::stable_sort(ordered.begin(), ordered.end(), [](const Track* lhs, const Track* rhs) {
-        return lhs->layer > rhs->layer;
-    });
-    int index = 0;
-    for (const Track* track : ordered) {
-        const int row_index = index++;
-        if (!track->enabled && !query.include_hidden_tracks) {
-            continue;
-        }
-        TrackLayoutRow row;
-        row.track_id = track->id;
-        row.index = row_index;
-        for (std::size_t clip_index = 0; clip_index < track->clips.size(); ++clip_index) {
-            const Clip& clip = track->clips[clip_index];
-            FrameRange effective = clip.timeline_range;
-            if (query.visible_range.has_value()) {
-                const auto overlap = clip.timeline_range.intersect(*query.visible_range);
-                if (!overlap.has_value()) {
-                    continue;
-                }
-                effective = *overlap;
-            }
-            ClipLayoutSpan span;
-            span.clip_id = clip.id;
-            span.timeline_range = clip.timeline_range;
-            span.effective_range = effective;
-            span.trim_min_range =
-                FrameRange{clip.timeline_range.start,
-                           std::min<FrameNumber>(1, clip.timeline_range.duration)};
-            const FrameNumber previous_end =
-                clip_index > 0 ? track->clips[clip_index - 1].timeline_range.end() : 0;
-            const FrameNumber next_start =
-                clip_index + 1 < track->clips.size()
-                    ? track->clips[clip_index + 1].timeline_range.start
-                    : clip.timeline_range.end();
-            const FrameNumber left_handle =
-                clip.media_source() != nullptr ? clip.source_range.start : 0;
-            const FrameNumber max_start =
-                std::max(previous_end, clip.timeline_range.start - left_handle);
-            span.trim_max_range =
-                FrameRange{max_start, next_start - max_start};
-            for (const Transition& transition : clip.transitions) {
-                TransitionLayoutSpan transition_span;
-                transition_span.transition_id = transition.id;
-                bool active = false;
-                if (transition.boundary == Boundary::In) {
-                    transition_span.timeline_range =
-                        FrameRange{clip.timeline_range.start, transition.duration};
-                    active = clip_index > 0 &&
-                             track->clips[clip_index - 1].timeline_range.end() ==
-                                 clip.timeline_range.start;
-                } else {
-                    transition_span.timeline_range =
-                        FrameRange{std::max<FrameNumber>(
-                                       0, clip.timeline_range.end() - transition.duration),
-                                   transition.duration};
-                    active = clip_index + 1 < track->clips.size() &&
-                             track->clips[clip_index + 1].timeline_range.start ==
-                                 clip.timeline_range.end();
-                }
-                transition_span.active = active && transition.duration > 0;
-                span.transitions.push_back(transition_span);
-            }
-            row.clips.push_back(std::move(span));
-        }
-        layout.rows.push_back(std::move(row));
+    int next_index = 0;
+    for (const Track* root : sorted_root_tracks(timeline)) {
+        append_layout_rows(timeline, *root, 0, true, query, layout, next_index);
     }
     return layout;
+}
+
+std::string track_kind_name(TrackKind kind) {
+    switch (kind) {
+        case TrackKind::Video:
+            return "video_track";
+        case TrackKind::Audio:
+            return "audio_track";
+        case TrackKind::Subtitle:
+            return "subtitle_track";
+        case TrackKind::Effect:
+            return "effect_track";
+        case TrackKind::Algorithm:
+            return "algorithm_track";
+    }
+    return "track";
+}
+
+bool is_algorithm_effect(EffectType type) {
+    return type == EffectType::ModelSegmentation ||
+           type == EffectType::ModelGeneric;
+}
+
+std::string effect_node_kind(EffectType type) {
+    return is_algorithm_effect(type) ? "algorithm" : "effect";
+}
+
+std::string transition_name(TransKind kind) {
+    auto descriptor = transition_descriptor(kind);
+    if (descriptor.ok()) {
+        return descriptor.value().name;
+    }
+    return "Transition";
+}
+
+TimelineHierarchyNode build_clip_hierarchy_node(
+    const NleSessionImpl& session,
+    const std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash>& assets,
+    const Track& track, const Clip& clip, int depth) {
+    TimelineHierarchyNode node;
+    node.id = clip.id;
+    node.parent_id = track.id;
+    node.depth = depth;
+    if (const NestedTimeline* nested = clip.nested_source()) {
+        node.kind = "nested_timeline";
+        node.name = nested->inner.to_string();
+        return node;
+    }
+    node.kind = "clip";
+    node.name = clip_display_name(clip, session, assets);
+    for (const Effect& effect : clip.effects) {
+        TimelineHierarchyNode child;
+        child.id = effect.id;
+        child.kind = effect_node_kind(effect.type);
+        child.name = effect_name(effect.type);
+        child.parent_id = node.id;
+        child.depth = depth + 1;
+        node.children.push_back(std::move(child));
+    }
+    for (const Transition& transition : clip.transitions) {
+        TimelineHierarchyNode child;
+        child.id = transition.id;
+        child.kind = "transition";
+        child.name = transition_name(transition.kind);
+        child.parent_id = node.id;
+        child.depth = depth + 1;
+        node.children.push_back(std::move(child));
+    }
+    node.has_children = !node.children.empty();
+    node.expandable = node.has_children;
+    return node;
+}
+
+TimelineHierarchyNode build_track_hierarchy_node(
+    const Timeline& timeline, const NleSessionImpl& session,
+    const std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash>& assets,
+    const Track& track, int depth, const HierarchyQuery& query) {
+    TimelineHierarchyNode node;
+    node.id = track.id;
+    node.kind = track_kind_name(track.kind);
+    node.name = track.name;
+    node.parent_id = track.parent_id.value_or(UUID128{});
+    node.depth = depth;
+    node.link_state = track.link_state;
+    node.linked_origin_id = track.linked_track_id;
+    for (const Effect& effect : track.effects) {
+        TimelineHierarchyNode child;
+        child.id = effect.id;
+        child.kind = effect_node_kind(effect.type);
+        child.name = effect_name(effect.type);
+        child.parent_id = node.id;
+        child.depth = depth + 1;
+        node.children.push_back(std::move(child));
+    }
+    for (const Track* child_track : sorted_track_children(timeline, track.id)) {
+        if (!child_track->enabled && !query.include_hidden) {
+            continue;
+        }
+        node.children.push_back(build_track_hierarchy_node(
+            timeline, session, assets, *child_track, depth + 1, query));
+    }
+    for (const Clip& clip : track.clips) {
+        if (query.visible_range.has_value()) {
+            const auto overlap = clip.timeline_range.intersect(*query.visible_range);
+            if (!overlap.has_value()) {
+                continue;
+            }
+        }
+        node.children.push_back(
+            build_clip_hierarchy_node(session, assets, track, clip, depth + 1));
+    }
+    node.has_children = !node.children.empty();
+    node.expandable = node.has_children;
+    return node;
+}
+
+void flatten_hierarchy_rows(const std::vector<TimelineHierarchyNode>& nodes,
+                            std::vector<TimelineHierarchyRow>& rows) {
+    for (const TimelineHierarchyNode& node : nodes) {
+        TimelineHierarchyRow row;
+        row.id = node.id;
+        row.parent_id = node.parent_id;
+        row.depth = node.depth;
+        row.kind = node.kind;
+        row.name = node.name;
+        row.expandable = node.expandable;
+        row.has_children = node.has_children;
+        row.link_state = node.link_state;
+        row.linked_origin_id = node.linked_origin_id;
+        rows.push_back(std::move(row));
+        flatten_hierarchy_rows(node.children, rows);
+    }
+}
+
+TimelineHierarchySnapshot build_hierarchy(const NleSessionImpl& session,
+                                          const Timeline& timeline,
+                                          const HierarchyQuery& query,
+                                          TimelineVersion version, bool preview) {
+    std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash> assets;
+    for (const StoredMediaAsset& asset : session.media_assets_snapshot()) {
+        assets[asset.id] = asset;
+    }
+    TimelineHierarchySnapshot snapshot;
+    snapshot.id = timeline.id;
+    snapshot.version = version;
+    snapshot.preview = preview;
+    snapshot.frame_rate = timeline.project_frame_rate;
+    snapshot.duration = timeline.duration();
+    for (const Track* root : sorted_root_tracks(timeline)) {
+        if (!root->enabled && !query.include_hidden) {
+            continue;
+        }
+        snapshot.roots.push_back(build_track_hierarchy_node(
+            timeline, session, assets, *root, 0, query));
+    }
+    flatten_hierarchy_rows(snapshot.roots, snapshot.rows);
+    return snapshot;
 }
 
 FrameComposition build_frame_composition(const Timeline& timeline, FrameNumber frame) {
@@ -770,6 +995,24 @@ base::Result<TimelineLayout> TimelineService::layout(const LayoutQuery& query) c
     const TimelineVersion version =
         preview ? session_->preview_base_version_ : session_->edit_session.version();
     return build_layout(*timeline, query, version, preview);
+}
+
+base::Result<TimelineHierarchySnapshot> TimelineService::hierarchy(
+    const HierarchyQuery& query) const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "service is not bound");
+    }
+    if (query.visible_range.has_value() &&
+        (!query.visible_range->valid() || query.visible_range->empty())) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "hierarchy visible range is invalid");
+    }
+    const Timeline* timeline = session_->displayed_timeline();
+    const bool preview = session_->preview_active_;
+    const TimelineVersion version =
+        preview ? session_->preview_base_version_ : session_->edit_session.version();
+    return build_hierarchy(*session_, *timeline, query, version, preview);
 }
 
 base::Result<FrameComposition> TimelineService::query_frame(FrameNumber frame) const {

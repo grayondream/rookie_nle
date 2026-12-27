@@ -80,6 +80,8 @@ public:
     base::Result<TimelineSnapshot> snapshot() const;
     base::Result<TimelineSnapshot> preview_snapshot() const;
     base::Result<TimelineLayout> layout(const LayoutQuery& query = {}) const;
+    base::Result<TimelineHierarchySnapshot> hierarchy(
+        const HierarchyQuery& query = {}) const;
     base::Result<FrameComposition> query_frame(FrameNumber frame) const;
     base::Result<PipelineSnapshot> pipeline(FrameNumber frame) const;
     base::Result<std::vector<FrameNumber>> snap_points(FrameRange range) const;
