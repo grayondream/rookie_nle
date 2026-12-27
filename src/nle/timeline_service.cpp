@@ -456,22 +456,69 @@ TimelineHierarchySnapshot build_hierarchy(const NleSessionImpl& session,
     return snapshot;
 }
 
+std::vector<const Track*> audible_audio_tracks(const Timeline& timeline) {
+    struct Candidate {
+        const Track* track;
+        const Track* parent;
+    };
+    std::vector<Candidate> candidates;
+    for (const Track& track : timeline.tracks) {
+        if (track.kind != TrackKind::Audio || !track.enabled) {
+            continue;
+        }
+        const Track* parent = nullptr;
+        if (track.parent_id.has_value()) {
+            parent = timeline.find_track(*track.parent_id);
+            if (parent == nullptr || parent->kind != TrackKind::Video ||
+                !parent->enabled) {
+                continue;
+            }
+        }
+        candidates.push_back(Candidate{&track, parent});
+    }
+    bool any_audio_solo = false;
+    for (const Candidate& candidate : candidates) {
+        if (candidate.track->solo ||
+            (candidate.parent != nullptr && candidate.parent->solo)) {
+            any_audio_solo = true;
+            break;
+        }
+    }
+    std::vector<const Track*> audible;
+    audible.reserve(candidates.size());
+    for (const Candidate& candidate : candidates) {
+        if (candidate.track->muted) {
+            continue;
+        }
+        if (candidate.parent != nullptr && candidate.parent->muted) {
+            continue;
+        }
+        const bool soloed = candidate.track->solo ||
+                            (candidate.parent != nullptr && candidate.parent->solo);
+        if (any_audio_solo && !soloed) {
+            continue;
+        }
+        audible.push_back(candidate.track);
+    }
+    return audible;
+}
+
 FrameComposition build_frame_composition(const Timeline& timeline, FrameNumber frame) {
     FrameComposition composition;
     composition.frame = frame;
 
     bool any_video_solo = false;
-    bool any_audio_solo = false;
     for (const Track& track : timeline.tracks) {
         if (!track.enabled || !track.solo) {
             continue;
         }
-        if (track.kind == TrackKind::Video) {
+        if (track.kind == TrackKind::Video && !track.parent_id.has_value()) {
             any_video_solo = true;
-        } else if (track.kind == TrackKind::Audio) {
-            any_audio_solo = true;
         }
     }
+
+    const std::vector<const Track*> audible = audible_audio_tracks(timeline);
+    const std::unordered_set<const Track*> audible_set(audible.begin(), audible.end());
 
     std::vector<const Track*> ordered;
     ordered.reserve(timeline.tracks.size());
@@ -487,6 +534,9 @@ FrameComposition build_frame_composition(const Timeline& timeline, FrameNumber f
             continue;
         }
         if (track->kind == TrackKind::Video) {
+            if (track->parent_id.has_value()) {
+                continue;
+            }
             if (any_video_solo && !track->solo) {
                 continue;
             }
@@ -562,10 +612,7 @@ FrameComposition build_frame_composition(const Timeline& timeline, FrameNumber f
                 }
             }
         } else if (track->kind == TrackKind::Audio) {
-            if (any_audio_solo && !track->solo) {
-                continue;
-            }
-            if (track->muted) {
+            if (audible_set.find(track) == audible_set.end()) {
                 continue;
             }
             for (const Clip& clip : track->clips) {
@@ -575,6 +622,7 @@ FrameComposition build_frame_composition(const Timeline& timeline, FrameNumber f
                 AudioInput input;
                 input.clip_id = clip.id;
                 input.track_id = track->id;
+                input.parent_track_id = track->parent_id;
                 input.layer = track->layer;
                 input.effective_range = clip.timeline_range;
                 input.gain = 1.0F;

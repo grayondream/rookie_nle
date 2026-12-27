@@ -203,6 +203,53 @@ struct AudioClipStream {
     int info_sample_rate{48000};
 };
 
+std::vector<const Track*> audible_audio_tracks(const Timeline& timeline) {
+    struct Candidate {
+        const Track* track;
+        const Track* parent;
+    };
+    std::vector<Candidate> candidates;
+    for (const Track& track : timeline.tracks) {
+        if (track.kind != TrackKind::Audio || !track.enabled) {
+            continue;
+        }
+        const Track* parent = nullptr;
+        if (track.parent_id.has_value()) {
+            parent = timeline.find_track(*track.parent_id);
+            if (parent == nullptr || parent->kind != TrackKind::Video ||
+                !parent->enabled) {
+                continue;
+            }
+        }
+        candidates.push_back(Candidate{&track, parent});
+    }
+    bool any_audio_solo = false;
+    for (const Candidate& candidate : candidates) {
+        if (candidate.track->solo ||
+            (candidate.parent != nullptr && candidate.parent->solo)) {
+            any_audio_solo = true;
+            break;
+        }
+    }
+    std::vector<const Track*> audible;
+    audible.reserve(candidates.size());
+    for (const Candidate& candidate : candidates) {
+        if (candidate.track->muted) {
+            continue;
+        }
+        if (candidate.parent != nullptr && candidate.parent->muted) {
+            continue;
+        }
+        const bool soloed = candidate.track->solo ||
+                            (candidate.parent != nullptr && candidate.parent->solo);
+        if (any_audio_solo && !soloed) {
+            continue;
+        }
+        audible.push_back(candidate.track);
+    }
+    return audible;
+}
+
 }  // namespace
 
 struct AudioPlaybackNode::Impl {
@@ -272,21 +319,8 @@ base::Status AudioPlaybackNode::execute(OperationContext& context) {
         return base::Status::success();
     }
 
-    bool any_solo = false;
-    for (const Track& track : impl_->timeline.tracks) {
-        if (track.enabled && track.kind == TrackKind::Audio && track.solo) {
-            any_solo = true;
-            break;
-        }
-    }
-    for (const Track& track : impl_->timeline.tracks) {
-        if (!track.enabled || track.kind != TrackKind::Audio) {
-            continue;
-        }
-        if (track.muted || (any_solo && !track.solo)) {
-            continue;
-        }
-        for (const Clip& clip : track.clips) {
+    for (const Track* track : audible_audio_tracks(impl_->timeline)) {
+        for (const Clip& clip : track->clips) {
             const MediaRef* media = clip.media_source();
             if (media == nullptr || media->offline || clip.flags.offline) {
                 continue;

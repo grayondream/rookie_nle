@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -166,6 +167,99 @@ TEST(AudioPlaybackNodeTest, PreservesContinuousPcmAcrossChunkAndResampleBoundari
     }
     EXPECT_NEAR(min_value, 0.25F, 0.03F);
     EXPECT_NEAR(max_value, 0.25F, 0.03F);
+}
+
+TEST(AudioPlaybackNodeTest, PlaysLinkedChildAudioAndHonorsParentMuteDisableSolo) {
+    TempDir directory;
+    const auto root_path = directory.path() / "root.wav";
+    const auto child_path = directory.path() / "child.wav";
+    write_constant_wav(root_path, 48000, 2, 9600, 16384);
+    write_constant_wav(child_path, 48000, 2, 9600, 8192);
+
+    auto make_media = [](const std::filesystem::path& path) {
+        MediaRef media;
+        media.media_id = generate_uuid_v7();
+        media.path = path.string();
+        media.sample_rate = 48000;
+        return media;
+    };
+    auto make_clip = [](const MediaRef& media) {
+        Clip clip;
+        clip.id = generate_uuid_v7();
+        clip.source = media;
+        clip.source_frame_rate = Rational{30, 1};
+        clip.source_range = FrameRange{0, 6};
+        clip.timeline_range = FrameRange{0, 6};
+        clip.speed = Rational{1, 1};
+        return clip;
+    };
+
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    video.name = "V1";
+    video.layer = 0;
+
+    Track child;
+    child.id = generate_uuid_v7();
+    child.kind = TrackKind::Audio;
+    child.name = "Linked";
+    child.layer = 0;
+    child.parent_id = video.id;
+    child.link_state = TrackLinkState::Linked;
+    child.linked_track_id = video.id;
+    child.clips.push_back(make_clip(make_media(child_path)));
+
+    Track detached;
+    detached.id = generate_uuid_v7();
+    detached.kind = TrackKind::Audio;
+    detached.name = "Detached";
+    detached.layer = 1;
+    detached.link_state = TrackLinkState::Detached;
+    detached.linked_track_id = video.id;
+    detached.clips.push_back(make_clip(make_media(root_path)));
+
+    Timeline timeline;
+    timeline.id = generate_uuid_v7();
+    timeline.project_frame_rate = Rational{30, 1};
+    timeline.audio_sample_rate = 48000;
+    timeline.tracks = {video, child, detached};
+
+    auto render_peak = [](const Timeline& input) {
+        auto sink = std::make_shared<ImmediateRecordingSink>();
+        auto clock = std::make_shared<AudioPlaybackClock>(Rational{30, 1}, 48000, 0);
+        AudioPlaybackNode node(generate_uuid_v7(), input, {}, FrameRange{0, 6},
+                               Rational{30, 1}, 48000, sink, clock, nullptr, 0);
+        OperationContext context;
+        const base::Status status = node.execute(context);
+        EXPECT_TRUE(status.ok()) << status.message();
+        float peak = 0.0F;
+        for (const float sample : sink->samples()) {
+            peak = std::max(peak, std::abs(sample));
+        }
+        return peak;
+    };
+
+    EXPECT_NEAR(render_peak(timeline), 0.75F, 0.06F);
+
+    timeline.find_track(video.id)->enabled = false;
+    EXPECT_NEAR(render_peak(timeline), 0.5F, 0.06F);
+    timeline.find_track(video.id)->enabled = true;
+
+    timeline.find_track(video.id)->muted = true;
+    EXPECT_NEAR(render_peak(timeline), 0.5F, 0.06F);
+    timeline.find_track(video.id)->muted = false;
+
+    timeline.find_track(child.id)->solo = true;
+    EXPECT_NEAR(render_peak(timeline), 0.25F, 0.05F);
+    timeline.find_track(child.id)->solo = false;
+
+    timeline.find_track(video.id)->solo = true;
+    EXPECT_NEAR(render_peak(timeline), 0.25F, 0.05F);
+    timeline.find_track(video.id)->solo = false;
+
+    timeline.find_track(child.id)->enabled = false;
+    EXPECT_NEAR(render_peak(timeline), 0.5F, 0.06F);
 }
 
 }  // namespace

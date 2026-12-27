@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <utility>
 
 #include "graph/edit_graph.h"
 #include "graph/graph_builder.h"
@@ -41,6 +42,39 @@ OutputSpec small_output() {
     spec.pixel_format = PixelFormat::RGBA8Unorm;
     spec.frame_rate = Rational{30, 1};
     return spec;
+}
+
+Effect make_effect(EffectType type, FrameRange active_range = FrameRange{0, 0}) {
+    Effect effect;
+    effect.id = generate_uuid_v7();
+    effect.type = type;
+    effect.active_range = active_range;
+    return effect;
+}
+
+Track make_effect_child(const TrackId& parent, int layer, Effect effect) {
+    Track track;
+    track.id = generate_uuid_v7();
+    track.kind = TrackKind::Effect;
+    track.layer = layer;
+    track.parent_id = parent;
+    track.effects.push_back(std::move(effect));
+    return track;
+}
+
+std::shared_ptr<EffectNode> find_effect(const std::shared_ptr<EditGraph>& graph,
+                                        EffectType type) {
+    for (const auto& [id, node] : graph->nodes()) {
+        (void)id;
+        if (node->type() != NodeType::Effect) {
+            continue;
+        }
+        auto effect = std::dynamic_pointer_cast<EffectNode>(node);
+        if (effect != nullptr && effect->effect().type == type) {
+            return effect;
+        }
+    }
+    return nullptr;
 }
 
 TEST(GraphBuilderTest, BuildsCroppedActiveBranchesOnly) {
@@ -345,6 +379,202 @@ TEST(GraphBuilderTest, DetectsNestedCycle) {
     auto built = builder.build(outer, FrameRange{0, 10}, small_output());
     EXPECT_FALSE(built.ok());
     EXPECT_EQ(built.status().code(), base::ErrorCode::kInvalidArgument);
+}
+
+TEST(GraphBuilderTest, AppliesTrackEffectChildrenAfterTrackComposite) {
+    Timeline timeline = make_timeline();
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(video).ok());
+    ASSERT_TRUE(timeline.add_clip(video.id, make_clip(0, 10)).ok());
+    Track grade = make_effect_child(video.id, 0,
+                                    make_effect(EffectType::Brightness, FrameRange{2, 6}));
+    ASSERT_TRUE(timeline.add_track(grade).ok());
+
+    GraphBuilder builder;
+    auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    const auto graph = built.value();
+    ASSERT_TRUE(graph->validate().ok());
+
+    NodeId track_composite_id{};
+    NodeId final_composite_id{};
+    for (const auto& [id, node] : graph->nodes()) {
+        if (node->type() != NodeType::Composite) {
+            continue;
+        }
+        auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
+        ASSERT_NE(composite, nullptr);
+        if (composite->is_layer_stack()) {
+            final_composite_id = id;
+        } else {
+            track_composite_id = id;
+        }
+    }
+    ASSERT_FALSE(track_composite_id.is_nil());
+    ASSERT_FALSE(final_composite_id.is_nil());
+
+    const auto effect = find_effect(graph, EffectType::Brightness);
+    ASSERT_NE(effect, nullptr);
+    ASSERT_EQ(effect->input_slots().size(), 1U);
+    EXPECT_EQ(effect->input_slots()[0].node, track_composite_id);
+    const auto input_node = graph->find_node(effect->input_slots()[0].node);
+    ASSERT_NE(input_node, nullptr);
+    EXPECT_EQ(input_node->type(), NodeType::Composite);
+    const FrameRange content = timeline.track_content_range(video);
+    EXPECT_TRUE(effect->effect().active_at(2, content));
+    EXPECT_FALSE(effect->effect().active_at(1, content));
+    const auto final_node = graph->find_node(final_composite_id);
+    ASSERT_NE(final_node, nullptr);
+    ASSERT_EQ(final_node->input_slots().size(), 1U);
+    EXPECT_EQ(final_node->input_slots()[0].node, effect->id());
+
+    Track* grade_track = timeline.find_track(grade.id);
+    ASSERT_NE(grade_track, nullptr);
+    grade_track->effects[0].active_range = FrameRange{0, 5};
+    auto outside_range = builder.build(timeline, FrameRange{5, 5}, small_output());
+    ASSERT_TRUE(outside_range.ok()) << outside_range.status().message();
+    EXPECT_EQ(find_effect(outside_range.value(), EffectType::Brightness), nullptr);
+
+    timeline.find_track(video.id)->enabled = false;
+    grade_track->effects[0].active_range = FrameRange{0, 10};
+    auto disabled_parent = builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(disabled_parent.ok()) << disabled_parent.status().message();
+    EXPECT_EQ(find_effect(disabled_parent.value(), EffectType::Brightness), nullptr);
+}
+
+TEST(GraphBuilderTest, IgnoresChildAudioAndEffectTracksAsRootVideo) {
+    Timeline timeline = make_timeline();
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(video).ok());
+    const Clip video_clip = make_clip(0, 10);
+    ASSERT_TRUE(timeline.add_clip(video.id, video_clip).ok());
+
+    Track audio;
+    audio.id = generate_uuid_v7();
+    audio.kind = TrackKind::Audio;
+    audio.layer = 1;
+    audio.parent_id = video.id;
+    audio.link_state = TrackLinkState::Linked;
+    audio.linked_track_id = video.id;
+    ASSERT_TRUE(timeline.add_track(audio).ok());
+    ASSERT_TRUE(timeline.add_clip(audio.id, make_clip(0, 10)).ok());
+
+    Track effect = make_effect_child(video.id, 0, make_effect(EffectType::Brightness));
+    ASSERT_TRUE(timeline.add_track(effect).ok());
+
+    GraphBuilder builder;
+    auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    const auto graph = built.value();
+    ASSERT_TRUE(graph->validate().ok());
+    int source_count = 0;
+    int track_composites = 0;
+    int final_inputs = 0;
+    for (const auto& [id, node] : graph->nodes()) {
+        (void)id;
+        if (node->type() == NodeType::ClipSource) {
+            ++source_count;
+            const auto source = std::dynamic_pointer_cast<ClipSourceNode>(node);
+            ASSERT_NE(source, nullptr);
+            EXPECT_EQ(source->clip().id, video_clip.id);
+        } else if (node->type() == NodeType::Composite) {
+            const auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
+            ASSERT_NE(composite, nullptr);
+            if (composite->is_layer_stack()) {
+                final_inputs = composite->input_count();
+            } else {
+                ++track_composites;
+            }
+        }
+    }
+    EXPECT_EQ(source_count, 1);
+    EXPECT_EQ(track_composites, 1);
+    EXPECT_EQ(final_inputs, 1);
+}
+
+TEST(GraphBuilderTest, OrdersMultipleTrackEffectChildrenByLayer) {
+    Timeline timeline = make_timeline();
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(video).ok());
+    ASSERT_TRUE(timeline.add_clip(video.id, make_clip(0, 10)).ok());
+    Track layer_one = make_effect_child(video.id, 1, make_effect(EffectType::Invert));
+    ASSERT_TRUE(timeline.add_track(layer_one).ok());
+    Track layer_zero = make_effect_child(video.id, 0, make_effect(EffectType::Brightness));
+    ASSERT_TRUE(timeline.add_track(layer_zero).ok());
+
+    GraphBuilder builder;
+    auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    const auto graph = built.value();
+    NodeId track_composite_id{};
+    NodeId final_composite_id{};
+    for (const auto& [id, node] : graph->nodes()) {
+        if (node->type() != NodeType::Composite) {
+            continue;
+        }
+        const auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
+        ASSERT_NE(composite, nullptr);
+        if (composite->is_layer_stack()) {
+            final_composite_id = id;
+        } else {
+            track_composite_id = id;
+        }
+    }
+    const auto brightness = find_effect(graph, EffectType::Brightness);
+    const auto invert = find_effect(graph, EffectType::Invert);
+    ASSERT_NE(brightness, nullptr);
+    ASSERT_NE(invert, nullptr);
+    EXPECT_EQ(brightness->input_slots()[0].node, track_composite_id);
+    EXPECT_EQ(invert->input_slots()[0].node, brightness->id());
+    const auto final_node = graph->find_node(final_composite_id);
+    ASSERT_NE(final_node, nullptr);
+    EXPECT_EQ(final_node->input_slots()[0].node, invert->id());
+}
+
+TEST(GraphBuilderTest, AppliesTrackEffectContentRangeAcrossGaps) {
+    Timeline timeline = make_timeline();
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(video).ok());
+    ASSERT_TRUE(timeline.add_clip(video.id, make_clip(0, 10)).ok());
+    ASSERT_TRUE(timeline.add_clip(video.id, make_clip(20, 10)).ok());
+    Track grade = make_effect_child(video.id, 0, make_effect(EffectType::Brightness));
+    ASSERT_TRUE(timeline.add_track(grade).ok());
+
+    GraphBuilder builder;
+    auto built = builder.build(timeline, FrameRange{0, 30}, small_output());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    const auto effect = find_effect(built.value(), EffectType::Brightness);
+    ASSERT_NE(effect, nullptr);
+    const Track& video_track = *timeline.find_track(video.id);
+    const FrameRange content = timeline.track_content_range(video_track);
+    EXPECT_EQ(content, (FrameRange{0, 30}));
+    EXPECT_TRUE(effect->effect().active_range.empty());
+    EXPECT_TRUE(effect->effect().active_at(5, content));
+    EXPECT_TRUE(effect->effect().active_at(25, content));
+    EXPECT_TRUE(effect->effect().active_at(15, content));
+    EXPECT_FALSE(effect->effect().active_at(30, content));
+
+    Track* grade_track = timeline.find_track(grade.id);
+    ASSERT_NE(grade_track, nullptr);
+    grade_track->effects[0].active_range = FrameRange{25, 10};
+    auto clipped = builder.build(timeline, FrameRange{0, 30}, small_output());
+    ASSERT_TRUE(clipped.ok()) << clipped.status().message();
+    const auto clipped_effect = find_effect(clipped.value(), EffectType::Brightness);
+    ASSERT_NE(clipped_effect, nullptr);
+    EXPECT_EQ(clipped_effect->effect().active_range, (FrameRange{25, 5}));
+
+    grade_track->effects[0].active_range = FrameRange{40, 5};
+    auto beyond = builder.build(timeline, FrameRange{0, 30}, small_output());
+    ASSERT_TRUE(beyond.ok()) << beyond.status().message();
+    EXPECT_EQ(find_effect(beyond.value(), EffectType::Brightness), nullptr);
 }
 
 TEST(GraphBuilderTest, DetectsInvalidCyclicGraphConnections) {

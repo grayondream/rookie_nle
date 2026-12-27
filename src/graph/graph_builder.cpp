@@ -119,6 +119,25 @@ FrameNumber clamp_to_source(const Clip& clip, FrameNumber frame) {
     return std::clamp(frame, clip.source_range.start, last);
 }
 
+std::vector<const Track*> effect_children_by_layer(const Timeline& timeline,
+                                                   const TrackId& parent_id) {
+    std::vector<const Track*> children;
+    for (const Track* child : timeline.track_children(parent_id)) {
+        if (!child->enabled) {
+            continue;
+        }
+        if (child->kind != TrackKind::Effect && child->kind != TrackKind::Algorithm) {
+            continue;
+        }
+        children.push_back(child);
+    }
+    std::stable_sort(children.begin(), children.end(),
+                     [](const Track* lhs, const Track* rhs) {
+                         return lhs->layer < rhs->layer;
+                     });
+    return children;
+}
+
 base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timeline& timeline,
                                                 const FrameRange& project_range,
                                                 const OutputSpec& spec, const FrameMapper& mapper,
@@ -140,6 +159,9 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
     std::vector<TrackRoot> track_roots;
 
     for (const Track& track : timeline.tracks) {
+        if (track.parent_id.has_value()) {
+            continue;
+        }
         if (!track.enabled || track.kind != TrackKind::Video) {
             continue;
         }
@@ -354,7 +376,49 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
             composite->add_transition(binding);
         }
 
-        track_roots.push_back(TrackRoot{ResourceSlot{composite_id, 0}, track.layer});
+        ResourceSlot track_root{composite_id, 0};
+        const FrameRange content_range = timeline.track_content_range(track);
+        if (!content_range.empty()) {
+            for (const Track* child : effect_children_by_layer(timeline, track.id)) {
+                for (std::size_t effect_index = 0; effect_index < child->effects.size();
+                     ++effect_index) {
+                    Effect effect = child->effects[effect_index];
+                    FrameRange active = content_range;
+                    if (!effect.active_range.empty()) {
+                        const auto overlap = effect.active_range.intersect(content_range);
+                        if (!overlap.has_value()) {
+                            continue;
+                        }
+                        active = *overlap;
+                        effect.active_range = active;
+                    }
+                    if (!active.intersect(project_range).has_value()) {
+                        continue;
+                    }
+                    const NodeId effect_id =
+                        node_id(scope, child->id, "effect", effect_index);
+                    std::shared_ptr<INode> effect_node;
+                    if (effect.type == EffectType::Sticker) {
+                        effect_node = std::make_shared<StickerNode>(
+                            effect_id, effect, content_range, target_desc, mapper);
+                    } else {
+                        effect_node = std::make_shared<EffectNode>(
+                            effect_id, effect, content_range, target_desc, mapper);
+                    }
+                    base::Status status = add_node(state, depth, effect_node);
+                    if (!status.ok()) {
+                        return status;
+                    }
+                    status = state.graph->connect(track_root.node, track_root.port,
+                                                  effect_id, 0);
+                    if (!status.ok()) {
+                        return status;
+                    }
+                    track_root = ResourceSlot{effect_id, 0};
+                }
+            }
+        }
+        track_roots.push_back(TrackRoot{track_root, track.layer});
     }
 
     std::stable_sort(track_roots.begin(), track_roots.end(),

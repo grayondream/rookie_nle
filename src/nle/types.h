@@ -276,6 +276,7 @@ struct LayerInput {
 struct AudioInput {
     ClipId clip_id{};
     TrackId track_id{};
+    std::optional<TrackId> parent_track_id{};
     int layer{0};
     FrameRange effective_range{};
     int sample_rate{48000};

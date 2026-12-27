@@ -394,5 +394,165 @@ TEST(AudioPlaybackTest, PlaysTimelineAudioDrivenByAudioClock) {
     EXPECT_GE(frames.back().frame, 0);
 }
 
+TEST(AudioPlaybackTest, PlaysLinkedChildAudioAndHonorsParentMuteDisableSolo) {
+    TempDir directory;
+    const auto video_path = directory.path() / "video.mp4";
+    const auto audio_path = directory.path() / "audio.wav";
+    write_test_video(video_path, 6);
+    write_test_wav(audio_path, 48000, 2, 9600);
+
+    auto opened = NleSession::open(SessionOptions{});
+    ASSERT_TRUE(opened.ok()) << opened.status().message();
+    auto session = std::move(opened).value();
+    ASSERT_TRUE(session->media().import_media({video_path, audio_path}).ok());
+
+    MediaAsset video_asset;
+    MediaAsset audio_asset;
+    const bool imported = wait_until(*session, [&]() {
+        auto assets = session->media().assets();
+        if (!assets.ok() || assets.value().size() < 2) {
+            return false;
+        }
+        for (const MediaAsset& asset : assets.value()) {
+            if (asset.type == MediaType::Video) {
+                video_asset = asset;
+            } else if (asset.type == MediaType::Audio) {
+                audio_asset = asset;
+            }
+        }
+        return !video_asset.id.is_nil() && !audio_asset.id.is_nil();
+    });
+    ASSERT_TRUE(imported);
+
+    ProjectSettings settings;
+    settings.resolution = {16, 16};
+    settings.frame_rate = Rational{30, 1};
+    settings.audio_sample_rate = 48000;
+    ASSERT_TRUE(session->project().set_settings(settings).ok());
+
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    InsertClipCommand video_insert;
+    video_insert.track = v1;
+    video_insert.media = video_asset.id;
+    video_insert.timeline_range = FrameRange{0, 6};
+    video_insert.source_range = FrameRange{0, 6};
+    video_insert.link_audio = false;
+    ASSERT_TRUE(session->edit().submit(video_insert).ok());
+
+    const TrackId child_audio =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 0, "Linked", v1})
+            .value().affected[0];
+    InsertClipCommand child_insert;
+    child_insert.track = child_audio;
+    child_insert.media = audio_asset.id;
+    child_insert.timeline_range = FrameRange{0, 6};
+    child_insert.source_range = FrameRange{0, 6};
+    child_insert.link_audio = false;
+    ASSERT_TRUE(session->edit().submit(child_insert).ok());
+
+    const TrackId detached_audio =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 1, "Detached", v1})
+            .value().affected[0];
+    ASSERT_TRUE(session->edit().submit(DetachAudioTrackCommand{detached_audio}).ok());
+    InsertClipCommand detached_insert;
+    detached_insert.track = detached_audio;
+    detached_insert.media = audio_asset.id;
+    detached_insert.timeline_range = FrameRange{0, 6};
+    detached_insert.source_range = FrameRange{0, 6};
+    detached_insert.link_audio = false;
+    ASSERT_TRUE(session->edit().submit(detached_insert).ok());
+
+    auto audio_layers = [&](FrameNumber frame) {
+        auto composition = session->timeline().query_frame(frame);
+        EXPECT_TRUE(composition.ok()) << composition.status().message();
+        std::vector<TrackId> ids;
+        if (composition.ok()) {
+            for (const AudioInput& input : composition.value().audio_layers) {
+                ids.push_back(input.track_id);
+            }
+        }
+        return ids;
+    };
+
+    auto initial = session->timeline().query_frame(0);
+    ASSERT_TRUE(initial.ok()) << initial.status().message();
+    ASSERT_EQ(initial.value().audio_layers.size(), 2U);
+    bool found_child = false;
+    bool found_detached = false;
+    for (const AudioInput& input : initial.value().audio_layers) {
+        if (input.track_id == child_audio) {
+            found_child = true;
+            EXPECT_EQ(input.parent_track_id, std::optional<TrackId>{v1});
+        } else if (input.track_id == detached_audio) {
+            found_detached = true;
+            EXPECT_FALSE(input.parent_track_id.has_value());
+        }
+    }
+    EXPECT_TRUE(found_child);
+    EXPECT_TRUE(found_detached);
+
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{v1, false}).ok());
+    auto parent_disabled = audio_layers(0);
+    ASSERT_EQ(parent_disabled.size(), 1U);
+    EXPECT_EQ(parent_disabled[0], detached_audio);
+
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{v1, true}).ok());
+    ASSERT_TRUE(session->edit().submit(SetTrackMutedCommand{v1, true}).ok());
+    auto parent_muted = audio_layers(0);
+    ASSERT_EQ(parent_muted.size(), 1U);
+    EXPECT_EQ(parent_muted[0], detached_audio);
+
+    ASSERT_TRUE(session->edit().submit(SetTrackMutedCommand{v1, false}).ok());
+    ASSERT_TRUE(session->edit().submit(SetTrackSoloCommand{child_audio, true}).ok());
+    auto child_solo = audio_layers(0);
+    ASSERT_EQ(child_solo.size(), 1U);
+    EXPECT_EQ(child_solo[0], child_audio);
+
+    ASSERT_TRUE(session->edit().submit(SetTrackSoloCommand{child_audio, false}).ok());
+    ASSERT_TRUE(session->edit().submit(SetTrackSoloCommand{v1, true}).ok());
+    auto video_solo = audio_layers(0);
+    ASSERT_EQ(video_solo.size(), 1U);
+    EXPECT_EQ(video_solo[0], child_audio);
+
+    ASSERT_TRUE(session->edit().submit(SetTrackSoloCommand{v1, false}).ok());
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{child_audio, false}).ok());
+    auto child_disabled = audio_layers(0);
+    ASSERT_EQ(child_disabled.size(), 1U);
+    EXPECT_EQ(child_disabled[0], detached_audio);
+
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{child_audio, true}).ok());
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{detached_audio, false}).ok());
+
+    auto preview_sink = std::make_shared<RecordingPreviewSink>();
+    auto audio_sink = std::make_shared<RecordingAudioSink>();
+    ASSERT_TRUE(session->playback().set_preview_sink(preview_sink).ok());
+    ASSERT_TRUE(session->playback().set_audio_sink(audio_sink).ok());
+    ASSERT_TRUE(session->playback().set_playback_range(FrameRange{0, 6}, false).ok());
+    ASSERT_TRUE(session->playback().seek(0).ok());
+    ASSERT_TRUE(session->playback().play().ok());
+    auto finished = wait_until(*session, [&]() {
+        auto state = session->playback().state();
+        return state.ok() && !state.value().playing;
+    });
+    ASSERT_TRUE(finished);
+    EXPECT_GT(audio_sink->buffer_count(), 0U);
+    EXPECT_GT(audio_sink->peak(), 0.1F);
+    EXPECT_GT(preview_sink->count(), 0U);
+
+    ASSERT_TRUE(session->playback().pause().ok());
+    audio_sink->flush();
+    ASSERT_TRUE(session->edit().submit(SetTrackMutedCommand{v1, true}).ok());
+    EXPECT_TRUE(audio_layers(0).empty());
+    ASSERT_TRUE(session->playback().seek(0).ok());
+    ASSERT_TRUE(session->playback().play().ok());
+    auto muted_finished = wait_until(*session, [&]() {
+        auto state = session->playback().state();
+        return state.ok() && !state.value().playing;
+    });
+    ASSERT_TRUE(muted_finished);
+    EXPECT_EQ(audio_sink->buffer_count(), 0U);
+}
+
 }  // namespace
 }  // namespace rookie::nle
