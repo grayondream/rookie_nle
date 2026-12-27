@@ -86,5 +86,168 @@ TEST(TimelineTest, RejectsInvalidTransitions) {
     EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
 }
 
+Effect make_effect(EffectType type) {
+    Effect effect;
+    effect.id = generate_uuid_v7();
+    effect.type = type;
+    return effect;
+}
+
+Track make_track(TrackKind kind, int layer = 0, const char* name = "") {
+    Track track;
+    track.id = generate_uuid_v7();
+    track.kind = kind;
+    track.layer = layer;
+    track.name = name;
+    return track;
+}
+
+TEST(TimelineTest, ValidatesHierarchicalTrackParentsAndEffectKinds) {
+    Timeline timeline;
+    timeline.project_frame_rate = Rational{30, 1};
+
+    Track video = make_track(TrackKind::Video, 0, "V1");
+    ASSERT_TRUE(timeline.add_track(video).ok());
+
+    Track audio = make_track(TrackKind::Audio, 0, "A1");
+    audio.parent_id = video.id;
+    audio.link_state = TrackLinkState::Linked;
+    audio.linked_track_id = video.id;
+    ASSERT_TRUE(timeline.add_track(audio).ok());
+
+    Track effect = make_track(TrackKind::Effect, 1);
+    effect.parent_id = video.id;
+    effect.effects.push_back(make_effect(EffectType::Brightness));
+    ASSERT_TRUE(timeline.add_track(effect).ok());
+    EXPECT_EQ(timeline.tracks.back().name, "F1");
+
+    Track algorithm = make_track(TrackKind::Algorithm, 2);
+    algorithm.parent_id = video.id;
+    algorithm.effects.push_back(make_effect(EffectType::ModelSegmentation));
+    ASSERT_TRUE(timeline.add_track(algorithm).ok());
+    EXPECT_EQ(timeline.tracks.back().name, "G2");
+
+    const auto valid = timeline.validate();
+    EXPECT_TRUE(valid.ok()) << valid.message();
+    const auto children = timeline.track_children(video.id);
+    EXPECT_EQ(children.size(), 3U);
+
+    {
+        Timeline broken;
+        Track root_effect = make_track(TrackKind::Effect);
+        root_effect.effects.push_back(make_effect(EffectType::Brightness));
+        ASSERT_TRUE(broken.add_track(root_effect).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+    {
+        Timeline broken;
+        Track audio_root = make_track(TrackKind::Audio);
+        ASSERT_TRUE(broken.add_track(audio_root).ok());
+        Track effect_under_audio = make_track(TrackKind::Effect);
+        effect_under_audio.parent_id = audio_root.id;
+        effect_under_audio.effects.push_back(make_effect(EffectType::Brightness));
+        ASSERT_TRUE(broken.add_track(effect_under_audio).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+    {
+        Timeline broken;
+        Track video_root = make_track(TrackKind::Video);
+        ASSERT_TRUE(broken.add_track(video_root).ok());
+        Track effect = make_track(TrackKind::Effect);
+        effect.parent_id = video_root.id;
+        effect.effects.push_back(make_effect(EffectType::ModelSegmentation));
+        ASSERT_TRUE(broken.add_track(effect).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+    {
+        Timeline broken;
+        Track video_root = make_track(TrackKind::Video);
+        ASSERT_TRUE(broken.add_track(video_root).ok());
+        Track empty_effect = make_track(TrackKind::Effect);
+        empty_effect.parent_id = video_root.id;
+        ASSERT_TRUE(broken.add_track(empty_effect).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+    {
+        Timeline broken;
+        Track video_root = make_track(TrackKind::Video);
+        video_root.effects.push_back(make_effect(EffectType::Brightness));
+        ASSERT_TRUE(broken.add_track(video_root).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+}
+
+TEST(TimelineTest, RejectsParentCyclesAndDanglingParents) {
+    {
+        Timeline timeline;
+        Track video = make_track(TrackKind::Video);
+        ASSERT_TRUE(timeline.add_track(video).ok());
+        Track audio = make_track(TrackKind::Audio);
+        audio.parent_id = generate_uuid_v7();
+        ASSERT_TRUE(timeline.add_track(audio).ok());
+        const auto status = timeline.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+    {
+        Timeline timeline;
+        Track first = make_track(TrackKind::Audio);
+        Track second = make_track(TrackKind::Audio);
+        first.parent_id = second.id;
+        second.parent_id = first.id;
+        ASSERT_TRUE(timeline.add_track(first).ok());
+        ASSERT_TRUE(timeline.add_track(second).ok());
+        const auto status = timeline.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+        EXPECT_NE(status.message().find("cycle"), std::string::npos);
+    }
+}
+
+TEST(TimelineTest, RemovesOnlyLeafTracksWithoutChildren) {
+    Timeline timeline;
+    Track video = make_track(TrackKind::Video);
+    ASSERT_TRUE(timeline.add_track(video).ok());
+    Track audio = make_track(TrackKind::Audio);
+    audio.parent_id = video.id;
+    ASSERT_TRUE(timeline.add_track(audio).ok());
+
+    const auto rejected = timeline.remove_track(video.id);
+    EXPECT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.code(), base::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(timeline.tracks.size(), 2U);
+
+    ASSERT_TRUE(timeline.remove_track(audio.id).ok());
+    ASSERT_TRUE(timeline.remove_track(video.id).ok());
+    EXPECT_TRUE(timeline.tracks.empty());
+}
+
+TEST(TimelineTest, ComputesTrackContentRangeFromClips) {
+    Timeline timeline;
+    timeline.project_frame_rate = Rational{30, 1};
+    Track track = make_track(TrackKind::Video);
+    ASSERT_TRUE(timeline.add_track(track).ok());
+
+    const auto empty_range = timeline.track_content_range(*timeline.find_track(track.id));
+    EXPECT_EQ(empty_range, (FrameRange{0, 0}));
+
+    ASSERT_TRUE(timeline.add_clip(track.id, make_clip(generate_uuid_v7(), 40, 15)).ok());
+    ASSERT_TRUE(timeline.add_clip(track.id, make_clip(generate_uuid_v7(), 10, 20)).ok());
+    const auto range = timeline.track_content_range(*timeline.find_track(track.id));
+    EXPECT_EQ(range.start, 10);
+    EXPECT_EQ(range.end(), 55);
+    EXPECT_EQ(range.duration, 45);
+}
+
 }  // namespace
 }  // namespace rookie::nle

@@ -45,7 +45,11 @@ struct Track {
     TrackId id{};
     TrackKind kind{TrackKind::Video};
     int layer{0};
+    std::optional<TrackId> parent_id{};
+    TrackLinkState link_state{TrackLinkState::None};
+    std::optional<TrackId> linked_track_id{};
     std::vector<Clip> clips{};
+    std::vector<Effect> effects{};
     bool enabled{true};
     bool locked{false};
     bool muted{false};
@@ -71,6 +75,8 @@ struct Timeline {
     [[nodiscard]] Track* find_track_of_clip(const ClipId& id);
     [[nodiscard]] const Track* find_track_of_clip(const ClipId& id) const;
     [[nodiscard]] FrameNumber duration() const;
+    [[nodiscard]] std::vector<const Track*> track_children(const TrackId& id) const;
+    [[nodiscard]] FrameRange track_content_range(const Track& track) const;
     [[nodiscard]] base::Status validate() const;
 
     base::Status add_track(Track track);

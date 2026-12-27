@@ -56,6 +56,14 @@ enum class TrackKind {
     Video,
     Audio,
     Subtitle,
+    Effect,
+    Algorithm,
+};
+
+enum class TrackLinkState {
+    None,
+    Linked,
+    Detached,
 };
 
 enum class ProxyMode {
@@ -86,6 +94,9 @@ struct OutputSpec {
             return MediaType::Audio;
         case TrackKind::Subtitle:
             return MediaType::Metadata;
+        case TrackKind::Effect:
+        case TrackKind::Algorithm:
+            return MediaType::Video;
     }
     return MediaType::Video;
 }
