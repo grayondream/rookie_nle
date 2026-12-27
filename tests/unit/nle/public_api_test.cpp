@@ -1231,6 +1231,8 @@ TEST(PublicApiTest, InsertClipCreatesLinkedChildAudioTrackAndDetaches) {
         if (track.id == audio_track) {
             detached_survives = true;
             EXPECT_EQ(track.clips.size(), 2U);
+            EXPECT_EQ(track.link_state, TrackLinkState::None);
+            EXPECT_FALSE(track.linked_track_id.has_value());
         }
     }
     EXPECT_TRUE(detached_survives);
@@ -1238,7 +1240,16 @@ TEST(PublicApiTest, InsertClipCreatesLinkedChildAudioTrackAndDetaches) {
     ASSERT_TRUE(session->edit().undo().ok());
     snapshot = session->timeline().snapshot();
     ASSERT_TRUE(snapshot.ok());
-    EXPECT_EQ(snapshot.value().tracks.size(), 3U);
+    ASSERT_EQ(snapshot.value().tracks.size(), 3U);
+    bool restored_detached = false;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == audio_track) {
+            restored_detached = true;
+            EXPECT_EQ(track.link_state, TrackLinkState::Detached);
+            EXPECT_EQ(track.linked_track_id, std::optional<TrackId>{v1});
+        }
+    }
+    EXPECT_TRUE(restored_detached);
 
     ASSERT_TRUE(session->edit().undo().ok());
     ASSERT_TRUE(session->edit().submit(RemoveTrackCommand{v1}).ok());
@@ -1250,7 +1261,17 @@ TEST(PublicApiTest, InsertClipCreatesLinkedChildAudioTrackAndDetaches) {
     ASSERT_TRUE(session->edit().undo().ok());
     snapshot = session->timeline().snapshot();
     ASSERT_TRUE(snapshot.ok());
-    EXPECT_EQ(snapshot.value().tracks.size(), 3U);
+    ASSERT_EQ(snapshot.value().tracks.size(), 3U);
+    bool restored_linked_audio = false;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == audio_track) {
+            restored_linked_audio = true;
+            EXPECT_EQ(track.parent_id, std::optional<TrackId>{v1});
+            EXPECT_EQ(track.link_state, TrackLinkState::Linked);
+            EXPECT_EQ(track.linked_track_id, std::optional<TrackId>{v1});
+        }
+    }
+    EXPECT_TRUE(restored_linked_audio);
 }
 
 TEST(PublicApiTest, TimelineServiceHierarchySnapshotReflectsTreeAndLinks) {
@@ -1626,6 +1647,390 @@ TEST(PublicApiTest, TimelineServiceHierarchySnapshotReflectsTreeAndLinks) {
     ASSERT_TRUE(all_layout.ok()) << all_layout.status().message();
     ASSERT_EQ(all_layout.value().rows.size(), 5U);
     EXPECT_EQ(all_layout.value().rows[4].track_id, v2);
+}
+
+TEST(PublicApiTest, MoveTrackReordersOnlyRootSiblings) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 2, "V1"}).value().affected[0];
+    const TrackId v2 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V2"}).value().affected[0];
+    const TrackId v3 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V3"}).value().affected[0];
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 2;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    const TrackId grade = grade_result.value().affected[0];
+
+    auto moved = session->edit().submit(MoveTrackCommand{v3, 0});
+    ASSERT_TRUE(moved.ok()) << moved.status().message();
+    auto layout = session->timeline().layout();
+    ASSERT_TRUE(layout.ok()) << layout.status().message();
+    const auto& rows = layout.value().rows;
+    ASSERT_EQ(rows.size(), 4U);
+    EXPECT_EQ(rows[0].track_id, v3);
+    EXPECT_EQ(rows[1].track_id, v1);
+    EXPECT_EQ(rows[2].track_id, grade);
+    EXPECT_EQ(rows[3].track_id, v2);
+
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    auto layer_of = [&snapshot](const TrackId& id) {
+        for (const TrackSnapshot& track : snapshot.value().tracks) {
+            if (track.id == id) {
+                return track.layer;
+            }
+        }
+        return -1;
+    };
+    EXPECT_EQ(layer_of(v3), 2);
+    EXPECT_EQ(layer_of(v1), 1);
+    EXPECT_EQ(layer_of(v2), 0);
+    EXPECT_EQ(layer_of(grade), 2);
+}
+
+TEST(PublicApiTest, MoveTrackReordersChildSiblingsAndLeavesRootsUntouched) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 2, "V1"}).value().affected[0];
+    const TrackId v2 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V2"}).value().affected[0];
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 1;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    const TrackId grade = grade_result.value().affected[0];
+    auto linked_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 0, "Linked", v1});
+    ASSERT_TRUE(linked_result.ok()) << linked_result.status().message();
+    const TrackId linked_audio = linked_result.value().affected[0];
+
+    auto moved = session->edit().submit(MoveTrackCommand{linked_audio, 0});
+    ASSERT_TRUE(moved.ok()) << moved.status().message();
+    auto layout = session->timeline().layout();
+    ASSERT_TRUE(layout.ok()) << layout.status().message();
+    const auto& rows = layout.value().rows;
+    ASSERT_EQ(rows.size(), 4U);
+    EXPECT_EQ(rows[0].track_id, v1);
+    EXPECT_EQ(rows[1].track_id, linked_audio);
+    EXPECT_EQ(rows[2].track_id, grade);
+    EXPECT_EQ(rows[3].track_id, v2);
+
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    auto layer_of = [&snapshot](const TrackId& id) {
+        for (const TrackSnapshot& track : snapshot.value().tracks) {
+            if (track.id == id) {
+                return track.layer;
+            }
+        }
+        return -1;
+    };
+    EXPECT_EQ(layer_of(linked_audio), 1);
+    EXPECT_EQ(layer_of(grade), 0);
+    EXPECT_EQ(layer_of(v1), 2);
+    EXPECT_EQ(layer_of(v2), 1);
+}
+
+TEST(PublicApiTest, MoveTrackRejectsOutOfRangeSiblingIndex) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V1"}).value().affected[0];
+    ASSERT_TRUE(
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V2"}).ok());
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 0;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    ASSERT_TRUE(session->edit().submit(grade_command).ok());
+
+    auto too_high = session->edit().submit(MoveTrackCommand{v1, 2});
+    EXPECT_FALSE(too_high.ok());
+    EXPECT_EQ(too_high.status().code(), base::ErrorCode::kInvalidArgument);
+    auto negative = session->edit().submit(MoveTrackCommand{v1, -1});
+    EXPECT_FALSE(negative.ok());
+    EXPECT_EQ(negative.status().code(), base::ErrorCode::kInvalidArgument);
+    auto missing = session->edit().submit(MoveTrackCommand{generate_uuid_v7(), 0});
+    EXPECT_FALSE(missing.ok());
+    EXPECT_EQ(missing.status().code(), base::ErrorCode::kNotFound);
+}
+
+TEST(PublicApiTest, RemoveTrackEffectUndoRestoresOriginalOrder) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 0;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    const TrackId grade = grade_result.value().affected[0];
+    const EffectId first = grade_result.value().affected[1];
+    AddTrackEffectCommand add_second;
+    add_second.track = grade;
+    add_second.type = EffectType::Invert;
+    auto second_result = session->edit().submit(add_second);
+    ASSERT_TRUE(second_result.ok()) << second_result.status().message();
+    const EffectId second = second_result.value().affected[0];
+    AddTrackEffectCommand add_third;
+    add_third.track = grade;
+    add_third.type = EffectType::Contrast;
+    auto third_result = session->edit().submit(add_third);
+    ASSERT_TRUE(third_result.ok()) << third_result.status().message();
+    const EffectId third = third_result.value().affected[0];
+
+    auto effect_ids = [&session]() {
+        std::vector<EffectId> ids;
+        auto snapshot = session->timeline().snapshot();
+        if (!snapshot.ok()) {
+            return ids;
+        }
+        for (const TrackSnapshot& track : snapshot.value().tracks) {
+            for (const EffectSnapshot& effect : track.effects) {
+                ids.push_back(effect.id);
+            }
+        }
+        return ids;
+    };
+    const std::vector<EffectId> original{first, second, third};
+    ASSERT_EQ(effect_ids(), original);
+    ASSERT_TRUE(session->edit().submit(RemoveTrackEffectCommand{grade, first}).ok());
+    EXPECT_EQ(effect_ids(), (std::vector<EffectId>{second, third}));
+    ASSERT_TRUE(session->edit().undo().ok());
+    EXPECT_EQ(effect_ids(), original);
+    ASSERT_TRUE(session->edit().redo().ok());
+    EXPECT_EQ(effect_ids(), (std::vector<EffectId>{second, third}));
+}
+
+TEST(PublicApiTest, RemoveClipEffectUndoRestoresOriginalOrder) {
+    TempDir directory;
+    const auto media_path = directory.path() / "clip.mp4";
+    write_dummy_file(media_path, "dummy-media-bytes");
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const MediaId media_id = import_dummy_media(*session, media_path);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    InsertClipCommand insert;
+    insert.track = v1;
+    insert.media = media_id;
+    insert.timeline_range = FrameRange{0, 10};
+    insert.source_range = FrameRange{0, 10};
+    insert.link_audio = false;
+    auto inserted = session->edit().submit(insert);
+    ASSERT_TRUE(inserted.ok()) << inserted.status().message();
+    const ClipId clip = inserted.value().affected[0];
+    auto add_effect = [&session, &clip](EffectType type) {
+        AddEffectCommand command;
+        command.clip = clip;
+        command.type = type;
+        auto result = session->edit().submit(command);
+        EXPECT_TRUE(result.ok()) << result.status().message();
+        return result.ok() ? result.value().affected[0] : EffectId{};
+    };
+    const EffectId first = add_effect(EffectType::Brightness);
+    const EffectId second = add_effect(EffectType::Invert);
+    const EffectId third = add_effect(EffectType::Contrast);
+
+    auto effect_ids = [&session, &clip]() {
+        std::vector<EffectId> ids;
+        auto snapshot = session->timeline().snapshot();
+        if (!snapshot.ok()) {
+            return ids;
+        }
+        for (const TrackSnapshot& track : snapshot.value().tracks) {
+            for (const ClipSnapshot& candidate : track.clips) {
+                if (candidate.id == clip) {
+                    for (const EffectSnapshot& effect : candidate.effects) {
+                        ids.push_back(effect.id);
+                    }
+                }
+            }
+        }
+        return ids;
+    };
+    const std::vector<EffectId> original{first, second, third};
+    ASSERT_EQ(effect_ids(), original);
+    ASSERT_TRUE(session->edit().submit(RemoveEffectCommand{clip, first}).ok());
+    EXPECT_EQ(effect_ids(), (std::vector<EffectId>{second, third}));
+    ASSERT_TRUE(session->edit().undo().ok());
+    EXPECT_EQ(effect_ids(), original);
+    ASSERT_TRUE(session->edit().redo().ok());
+    EXPECT_EQ(effect_ids(), (std::vector<EffectId>{second, third}));
+}
+
+TEST(PublicApiTest, AddTrackRejectsEffectPayloadForNonEffectTracks) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    AddTrackCommand with_params;
+    with_params.kind = TrackKind::Video;
+    with_params.layer = 0;
+    with_params.name = "Bad Video";
+    with_params.params["brightness"] = 0.5F;
+    auto rejected_params = session->edit().submit(with_params);
+    EXPECT_FALSE(rejected_params.ok());
+    EXPECT_EQ(rejected_params.status().code(), base::ErrorCode::kInvalidArgument);
+
+    AddTrackCommand with_range;
+    with_range.kind = TrackKind::Video;
+    with_range.layer = 0;
+    with_range.name = "Bad Range";
+    with_range.active_range = FrameRange{0, 4};
+    auto rejected_range = session->edit().submit(with_range);
+    EXPECT_FALSE(rejected_range.ok());
+    EXPECT_EQ(rejected_range.status().code(), base::ErrorCode::kInvalidArgument);
+
+    AddTrackCommand audio_with_params;
+    audio_with_params.kind = TrackKind::Audio;
+    audio_with_params.layer = 0;
+    audio_with_params.name = "Bad Audio";
+    audio_with_params.params["amount"] = 1.0F;
+    auto rejected_audio = session->edit().submit(audio_with_params);
+    EXPECT_FALSE(rejected_audio.ok());
+    EXPECT_EQ(rejected_audio.status().code(), base::ErrorCode::kInvalidArgument);
+
+    auto valid = session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"});
+    ASSERT_TRUE(valid.ok()) << valid.status().message();
+}
+
+TEST(PublicApiTest, SnapPointsIncludeTrackEffectActiveRanges) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 0;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    const TrackId grade = grade_result.value().affected[0];
+    AddTrackEffectCommand add_invert;
+    add_invert.track = grade;
+    add_invert.type = EffectType::Invert;
+    add_invert.active_range = FrameRange{4, 3};
+    auto added = session->edit().submit(add_invert);
+    ASSERT_TRUE(added.ok()) << added.status().message();
+
+    auto points = session->timeline().snap_points(FrameRange{0, 20});
+    ASSERT_TRUE(points.ok()) << points.status().message();
+    EXPECT_NE(std::find(points.value().begin(), points.value().end(), 4),
+              points.value().end());
+    EXPECT_NE(std::find(points.value().begin(), points.value().end(), 7),
+              points.value().end());
+}
+
+TEST(PublicApiTest, AutoLinkedInsertUndoRedoRestoresChildAudioTrackAndClip) {
+    TempDir directory;
+    const auto wav_path = directory.path() / "audio.wav";
+    write_test_wav(wav_path, 48000, 2, 4800);
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const MediaId media_id = import_dummy_media(*session, wav_path);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    InsertClipCommand insert;
+    insert.track = v1;
+    insert.media = media_id;
+    insert.timeline_range = FrameRange{0, 10};
+    insert.source_range = FrameRange{0, 10};
+    auto inserted = session->edit().submit(insert);
+    ASSERT_TRUE(inserted.ok()) << inserted.status().message();
+    ASSERT_EQ(inserted.value().affected.size(), 3U);
+    const ClipId video_clip = inserted.value().affected[0];
+    const TrackId audio_track = inserted.value().affected[1];
+    const ClipId audio_clip = inserted.value().affected[2];
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 1U);
+    EXPECT_EQ(snapshot.value().tracks[0].id, v1);
+    EXPECT_TRUE(snapshot.value().tracks[0].clips.empty());
+
+    ASSERT_TRUE(session->edit().redo().ok());
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 2U);
+    bool restored_video = false;
+    bool restored_audio = false;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == v1) {
+            restored_video = true;
+            ASSERT_EQ(track.clips.size(), 1U);
+            EXPECT_EQ(track.clips[0].id, video_clip);
+        } else if (track.id == audio_track) {
+            restored_audio = true;
+            EXPECT_EQ(track.parent_id, std::optional<TrackId>{v1});
+            EXPECT_EQ(track.link_state, TrackLinkState::Linked);
+            EXPECT_EQ(track.linked_track_id, std::optional<TrackId>{v1});
+            ASSERT_EQ(track.clips.size(), 1U);
+            EXPECT_EQ(track.clips[0].id, audio_clip);
+        }
+    }
+    EXPECT_TRUE(restored_video);
+    EXPECT_TRUE(restored_audio);
+}
+
+TEST(PublicApiTest, LayoutExpandableReflectsVisibleChildrenOnly) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    auto child_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 0, "A1", v1});
+    ASSERT_TRUE(child_result.ok()) << child_result.status().message();
+    const TrackId child = child_result.value().affected[0];
+    ASSERT_TRUE(session->edit().submit(SetTrackEnabledCommand{child, false}).ok());
+
+    auto layout = session->timeline().layout();
+    ASSERT_TRUE(layout.ok()) << layout.status().message();
+    ASSERT_EQ(layout.value().rows.size(), 1U);
+    EXPECT_EQ(layout.value().rows[0].track_id, v1);
+    EXPECT_FALSE(layout.value().rows[0].expandable);
+
+    LayoutQuery query;
+    query.include_hidden_tracks = true;
+    auto all_layout = session->timeline().layout(query);
+    ASSERT_TRUE(all_layout.ok()) << all_layout.status().message();
+    ASSERT_EQ(all_layout.value().rows.size(), 2U);
+    EXPECT_TRUE(all_layout.value().rows[0].expandable);
+}
+
+TEST(PublicApiTest, AudioInputKeepsPositionalAggregateFieldOrder) {
+    const ClipId clip = generate_uuid_v7();
+    const TrackId track = generate_uuid_v7();
+    const TrackId parent = generate_uuid_v7();
+    const AudioInput input{clip, track, 3, FrameRange{0, 10}, 48000, 0.5F,
+                           std::optional<TrackId>{parent}};
+    EXPECT_EQ(input.clip_id, clip);
+    EXPECT_EQ(input.track_id, track);
+    EXPECT_EQ(input.layer, 3);
+    EXPECT_EQ(input.effective_range, (FrameRange{0, 10}));
+    EXPECT_EQ(input.sample_rate, 48000);
+    EXPECT_FLOAT_EQ(input.gain, 0.5F);
+    ASSERT_TRUE(input.parent_track_id.has_value());
+    EXPECT_EQ(*input.parent_track_id, parent);
 }
 
 }  // namespace

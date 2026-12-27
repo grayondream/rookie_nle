@@ -143,13 +143,15 @@ PrimitiveEditCommand make_set_track_parent(TrackId track_id, std::optional<Track
     return command;
 }
 
-PrimitiveEditCommand make_add_track_effect(TrackId track_id, Effect effect) {
+PrimitiveEditCommand make_add_track_effect(TrackId track_id, Effect effect,
+                                           std::optional<int> index) {
     PrimitiveEditCommand command;
     command.kind = PrimitiveEditCommandKind::AddTrackEffect;
     command.parent = track_id;
     command.target = effect.id;
     command.active_range = effect.active_range;
     command.effect = std::move(effect);
+    command.index = index.value_or(-1);
     return command;
 }
 
@@ -269,12 +271,14 @@ PrimitiveEditCommand make_set_clip_name(ClipId clip_id, std::string name) {
     return command;
 }
 
-PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect) {
+PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect,
+                                     std::optional<int> index) {
     PrimitiveEditCommand command;
     command.kind = PrimitiveEditCommandKind::AddEffect;
     command.parent = clip_id;
     command.target = effect.id;
     command.effect = std::move(effect);
+    command.index = index.value_or(-1);
     return command;
 }
 
@@ -608,10 +612,15 @@ base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
                                                "effect already exists");
                 }
             }
-            track->effects.push_back(command.effect);
+            const int count = static_cast<int>(track->effects.size());
+            const int insert_index = command.index < 0 ? count : command.index;
+            if (insert_index > count) {
+                return invalid("track effect index is out of range");
+            }
+            track->effects.insert(track->effects.begin() + insert_index, command.effect);
             base::Status status = timeline.validate();
             if (!status.ok()) {
-                track->effects.pop_back();
+                track->effects.erase(track->effects.begin() + insert_index);
                 return status;
             }
             return make_remove_track_effect(command.parent, command.effect.id);
@@ -635,9 +644,10 @@ base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
             if (track->effects.size() <= 1U) {
                 return invalid("cannot remove last effect from effect track");
             }
+            const int index = static_cast<int>(iterator - track->effects.begin());
             Effect removed = *iterator;
             track->effects.erase(iterator);
-            return make_add_track_effect(command.parent, std::move(removed));
+            return make_add_track_effect(command.parent, std::move(removed), index);
         }
         case PrimitiveEditCommandKind::SetTrackEffectParam: {
             Track* track = timeline.find_track(command.parent);
@@ -890,13 +900,19 @@ base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
                                                "effect already exists");
                 }
             }
+            const int count = static_cast<int>(clip->effects.size());
+            const int insert_index = command.index < 0 ? count : command.index;
+            if (insert_index > count) {
+                return invalid("effect index is out of range");
+            }
             Clip candidate = *clip;
-            candidate.effects.push_back(command.effect);
+            candidate.effects.insert(candidate.effects.begin() + insert_index,
+                                     command.effect);
             base::Status status = timeline.validate_clip(candidate);
             if (!status.ok()) {
                 return status;
             }
-            clip->effects.push_back(command.effect);
+            clip->effects.insert(clip->effects.begin() + insert_index, command.effect);
             return make_remove_effect(command.parent, command.effect.id);
         }
         case PrimitiveEditCommandKind::RemoveEffect: {
@@ -912,9 +928,10 @@ base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
             if (iterator == clip->effects.end()) {
                 return not_found("effect not found");
             }
+            const int index = static_cast<int>(iterator - clip->effects.begin());
             Effect removed = *iterator;
             clip->effects.erase(iterator);
-            return make_add_effect(command.parent, std::move(removed));
+            return make_add_effect(command.parent, std::move(removed), index);
         }
         case PrimitiveEditCommandKind::SetEffectParam: {
             Clip* clip = timeline.find_clip(command.parent);

@@ -276,7 +276,10 @@ void append_layout_rows(const Timeline& timeline, const Track& track, int depth,
         row.name = track.name;
         row.link_state = track.link_state;
         row.linked_track_id = track.linked_track_id;
-        row.expandable = !children.empty();
+        row.expandable = std::any_of(
+            children.begin(), children.end(), [&query](const Track* child) {
+                return child->enabled || query.include_hidden_tracks;
+            });
         append_layout_clips(track, query, row);
         layout.rows.push_back(std::move(row));
     }
@@ -1173,6 +1176,12 @@ base::Result<std::vector<FrameNumber>> TimelineService::snap_points(FrameRange r
                     add(effect.active_range.start);
                     add(effect.active_range.end());
                 }
+            }
+        }
+        for (const Effect& effect : track.effects) {
+            if (!effect.active_range.empty()) {
+                add(effect.active_range.start);
+                add(effect.active_range.end());
             }
         }
     }

@@ -205,6 +205,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (item.effect_type.has_value()) {
                     return invalid("effect type requires an effect or algorithm track");
                 }
+                if (!item.params.empty() || item.active_range != FrameRange{}) {
+                    return invalid("effect params require an effect or algorithm track");
+                }
                 if (item.parent.has_value()) {
                     const Track* parent = timeline.find_track(*item.parent);
                     if (parent == nullptr) {
@@ -254,36 +257,40 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 affected.push_back(item.track);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, MoveTrackCommand>) {
-                std::vector<const Track*> ordered;
-                for (const Track& track : timeline.tracks) {
-                    ordered.push_back(&track);
+                const Track* moving = timeline.find_track(item.track);
+                if (moving == nullptr) {
+                    return not_found("track not found");
                 }
-                std::stable_sort(ordered.begin(), ordered.end(),
+                std::vector<const Track*> siblings;
+                for (const Track& track : timeline.tracks) {
+                    if (track.parent_id == moving->parent_id) {
+                        siblings.push_back(&track);
+                    }
+                }
+                std::stable_sort(siblings.begin(), siblings.end(),
                                  [](const Track* lhs, const Track* rhs) {
                                      return lhs->layer > rhs->layer;
                                  });
-                if (item.index < 0 ||
-                    item.index >= static_cast<int>(ordered.size())) {
+                const int count = static_cast<int>(siblings.size());
+                if (item.index < 0 || item.index >= count) {
                     return invalid("track index is out of range");
                 }
                 const auto position =
-                    std::find_if(ordered.begin(), ordered.end(), [&item](const Track* track) {
-                        return track->id == item.track;
-                    });
-                if (position == ordered.end()) {
+                    std::find_if(siblings.begin(), siblings.end(),
+                                 [&item](const Track* track) {
+                                     return track->id == item.track;
+                                 });
+                if (position == siblings.end()) {
                     return not_found("track not found");
                 }
-                const Track* moving = *position;
-                ordered.erase(position);
-                ordered.insert(ordered.begin() + item.index, moving);
-                const int count = static_cast<int>(ordered.size());
+                siblings.erase(position);
+                siblings.insert(siblings.begin() + item.index, moving);
                 for (int index = 0; index < count; ++index) {
                     const int layer = count - 1 - index;
-                    if (ordered[static_cast<std::size_t>(index)]->layer != layer) {
-                        out.push_back(
-                            make_set_track_layer(ordered[static_cast<std::size_t>(index)]->id,
-                                                 layer));
-                        affected.push_back(ordered[static_cast<std::size_t>(index)]->id);
+                    const Track* sibling = siblings[static_cast<std::size_t>(index)];
+                    if (sibling->layer != layer) {
+                        out.push_back(make_set_track_layer(sibling->id, layer));
+                        affected.push_back(sibling->id);
                     }
                 }
                 return base::Status::success();

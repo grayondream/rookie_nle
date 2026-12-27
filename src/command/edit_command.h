@@ -89,7 +89,8 @@ struct PrimitiveEditCommand {
     TrackId track_id, std::optional<TrackId> parent_id,
     TrackLinkState link_state = TrackLinkState::None,
     std::optional<UUID128> linked_track_id = std::nullopt);
-[[nodiscard]] PrimitiveEditCommand make_add_track_effect(TrackId track_id, Effect effect);
+[[nodiscard]] PrimitiveEditCommand make_add_track_effect(
+    TrackId track_id, Effect effect, std::optional<int> index = std::nullopt);
 [[nodiscard]] PrimitiveEditCommand make_remove_track_effect(TrackId track_id,
                                                             EffectId effect_id);
 [[nodiscard]] PrimitiveEditCommand make_set_track_effect_param(TrackId track_id,
@@ -113,7 +114,8 @@ struct PrimitiveEditCommand {
 [[nodiscard]] PrimitiveEditCommand make_split_clip_with_id(ClipId clip_id, FrameNumber frame,
                                                            ClipId right_id);
 [[nodiscard]] PrimitiveEditCommand make_set_clip_name(ClipId clip_id, std::string name);
-[[nodiscard]] PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect);
+[[nodiscard]] PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect,
+                                                   std::optional<int> index = std::nullopt);
 [[nodiscard]] PrimitiveEditCommand make_remove_effect(ClipId clip_id, EffectId effect_id);
 [[nodiscard]] PrimitiveEditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id,
                                                           std::string name, ParamValue value);
