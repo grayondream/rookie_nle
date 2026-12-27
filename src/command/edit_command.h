@@ -23,6 +23,13 @@ enum class PrimitiveEditCommandKind {
     SetTrackSolo,
     SetTrackName,
     SetTrackLayer,
+    SetTrackParent,
+    AddTrackEffect,
+    RemoveTrackEffect,
+    SetTrackEffectParam,
+    SetTrackEffectKeyframe,
+    RemoveTrackEffectKeyframe,
+    SetTrackEffectActiveRange,
     SetClipName,
     AddEffect,
     RemoveEffect,
@@ -64,6 +71,10 @@ struct PrimitiveEditCommand {
     bool locked{false};
     bool muted{false};
     bool solo{false};
+    TrackLinkState link_state{TrackLinkState::None};
+    std::optional<UUID128> linked_track_id{};
+    FrameRange active_range{};
+    bool replace_animated{false};
 };
 
 [[nodiscard]] PrimitiveEditCommand make_add_track(Track track);
@@ -74,6 +85,24 @@ struct PrimitiveEditCommand {
 [[nodiscard]] PrimitiveEditCommand make_set_track_solo(TrackId track_id, bool solo);
 [[nodiscard]] PrimitiveEditCommand make_set_track_name(TrackId track_id, std::string name);
 [[nodiscard]] PrimitiveEditCommand make_set_track_layer(TrackId track_id, int layer);
+[[nodiscard]] PrimitiveEditCommand make_set_track_parent(
+    TrackId track_id, std::optional<TrackId> parent_id,
+    TrackLinkState link_state = TrackLinkState::None,
+    std::optional<UUID128> linked_track_id = std::nullopt);
+[[nodiscard]] PrimitiveEditCommand make_add_track_effect(TrackId track_id, Effect effect);
+[[nodiscard]] PrimitiveEditCommand make_remove_track_effect(TrackId track_id,
+                                                            EffectId effect_id);
+[[nodiscard]] PrimitiveEditCommand make_set_track_effect_param(TrackId track_id,
+                                                               EffectId effect_id,
+                                                               std::string name,
+                                                               ParamValue value);
+[[nodiscard]] PrimitiveEditCommand make_set_track_effect_keyframe(
+    TrackId track_id, EffectId effect_id, std::string name, std::vector<Keyframe> keyframes);
+[[nodiscard]] PrimitiveEditCommand make_remove_track_effect_keyframe(TrackId track_id,
+                                                                      EffectId effect_id,
+                                                                      std::string name);
+[[nodiscard]] PrimitiveEditCommand make_set_track_effect_active_range(
+    TrackId track_id, EffectId effect_id, FrameRange active_range);
 [[nodiscard]] PrimitiveEditCommand make_add_clip(TrackId track_id, Clip clip);
 [[nodiscard]] PrimitiveEditCommand make_remove_clip(ClipId clip_id);
 [[nodiscard]] PrimitiveEditCommand make_move_clip(ClipId clip_id, FrameNumber new_start);

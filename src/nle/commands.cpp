@@ -24,6 +24,10 @@ std::string command_label(const EditCommand& command) {
                 return "Solo Track";
             } else if constexpr (std::is_same_v<T, RenameTrackCommand>) {
                 return "Rename Track";
+            } else if constexpr (std::is_same_v<T, DetachAudioTrackCommand>) {
+                return "Detach Audio Track";
+            } else if constexpr (std::is_same_v<T, AttachAudioTrackCommand>) {
+                return "Attach Audio Track";
             } else if constexpr (std::is_same_v<T, InsertClipCommand>) {
                 return "Insert Clip";
             } else if constexpr (std::is_same_v<T, RemoveClipCommand>) {
@@ -54,6 +58,18 @@ std::string command_label(const EditCommand& command) {
                 return "Reorder Effect";
             } else if constexpr (std::is_same_v<T, SetEffectActiveRangeCommand>) {
                 return "Set Effect Range";
+            } else if constexpr (std::is_same_v<T, AddTrackEffectCommand>) {
+                return "Add Track Effect";
+            } else if constexpr (std::is_same_v<T, RemoveTrackEffectCommand>) {
+                return "Remove Track Effect";
+            } else if constexpr (std::is_same_v<T, SetTrackEffectParamCommand>) {
+                return "Set Track Effect Parameter";
+            } else if constexpr (std::is_same_v<T, SetTrackEffectKeyframeCommand>) {
+                return "Keyframe Track Effect Parameter";
+            } else if constexpr (std::is_same_v<T, RemoveTrackEffectKeyframeCommand>) {
+                return "Remove Track Effect Keyframe";
+            } else if constexpr (std::is_same_v<T, SetTrackEffectActiveRangeCommand>) {
+                return "Set Track Effect Range";
             } else if constexpr (std::is_same_v<T, AddTransitionCommand>) {
                 return "Add Transition";
             } else if constexpr (std::is_same_v<T, RemoveTransitionCommand>) {

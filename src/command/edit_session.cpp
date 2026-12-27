@@ -16,6 +16,10 @@ base::Status not_found(std::string message) {
     return base::Status::error(base::ErrorCode::kNotFound, std::move(message));
 }
 
+bool is_effect_track_kind(TrackKind kind) {
+    return kind == TrackKind::Effect || kind == TrackKind::Algorithm;
+}
+
 bool clips_overlap(const Clip& lhs, const Clip& rhs) {
     return lhs.timeline_range.start < rhs.timeline_range.end() &&
            rhs.timeline_range.start < lhs.timeline_range.end();
@@ -120,6 +124,83 @@ PrimitiveEditCommand make_set_track_layer(TrackId track_id, int layer) {
     command.kind = PrimitiveEditCommandKind::SetTrackLayer;
     command.target = track_id;
     command.index = layer;
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_parent(TrackId track_id, std::optional<TrackId> parent_id,
+                                           TrackLinkState link_state,
+                                           std::optional<UUID128> linked_track_id) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackParent;
+    command.target = track_id;
+    if (parent_id.has_value() && !parent_id->is_nil()) {
+        command.parent = *parent_id;
+    }
+    command.link_state = link_state;
+    if (linked_track_id.has_value() && !linked_track_id->is_nil()) {
+        command.linked_track_id = *linked_track_id;
+    }
+    return command;
+}
+
+PrimitiveEditCommand make_add_track_effect(TrackId track_id, Effect effect) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::AddTrackEffect;
+    command.parent = track_id;
+    command.target = effect.id;
+    command.active_range = effect.active_range;
+    command.effect = std::move(effect);
+    return command;
+}
+
+PrimitiveEditCommand make_remove_track_effect(TrackId track_id, EffectId effect_id) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveTrackEffect;
+    command.parent = track_id;
+    command.target = effect_id;
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_effect_param(TrackId track_id, EffectId effect_id,
+                                                 std::string name, ParamValue value) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackEffectParam;
+    command.parent = track_id;
+    command.target = effect_id;
+    command.param_name = std::move(name);
+    command.value = std::move(value);
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_effect_keyframe(TrackId track_id, EffectId effect_id,
+                                                    std::string name,
+                                                    std::vector<Keyframe> keyframes) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackEffectKeyframe;
+    command.parent = track_id;
+    command.target = effect_id;
+    command.param_name = std::move(name);
+    command.keyframes = std::move(keyframes);
+    return command;
+}
+
+PrimitiveEditCommand make_remove_track_effect_keyframe(TrackId track_id, EffectId effect_id,
+                                                       std::string name) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::RemoveTrackEffectKeyframe;
+    command.parent = track_id;
+    command.target = effect_id;
+    command.param_name = std::move(name);
+    return command;
+}
+
+PrimitiveEditCommand make_set_track_effect_active_range(TrackId track_id, EffectId effect_id,
+                                                        FrameRange active_range) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetTrackEffectActiveRange;
+    command.parent = track_id;
+    command.target = effect_id;
+    command.active_range = active_range;
     return command;
 }
 
@@ -479,6 +560,209 @@ base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
                              [](const Track& lhs, const Track& rhs) {
                                  return lhs.layer < rhs.layer;
                              });
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackParent: {
+            Track* track = timeline.find_track(command.target);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            const std::optional<TrackId> new_parent =
+                command.parent.is_nil() ? std::nullopt
+                                        : std::optional<TrackId>{command.parent};
+            const std::optional<UUID128> new_linked =
+                command.linked_track_id.has_value() &&
+                        !command.linked_track_id->is_nil()
+                    ? command.linked_track_id
+                    : std::nullopt;
+            const std::optional<TrackId> old_parent = track->parent_id;
+            const TrackLinkState old_link_state = track->link_state;
+            const std::optional<UUID128> old_linked = track->linked_track_id;
+            track->parent_id = new_parent;
+            track->link_state = command.link_state;
+            track->linked_track_id = new_linked;
+            base::Status status = timeline.validate();
+            if (!status.ok()) {
+                track->parent_id = old_parent;
+                track->link_state = old_link_state;
+                track->linked_track_id = old_linked;
+                return status;
+            }
+            return make_set_track_parent(command.target, old_parent, old_link_state,
+                                         old_linked);
+        }
+        case PrimitiveEditCommandKind::AddTrackEffect: {
+            Track* track = timeline.find_track(command.parent);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            if (!is_effect_track_kind(track->kind)) {
+                return invalid("track does not support effects");
+            }
+            if (command.effect.id.is_nil()) {
+                return invalid("effect id is nil");
+            }
+            for (const Effect& existing : track->effects) {
+                if (existing.id == command.effect.id) {
+                    return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                               "effect already exists");
+                }
+            }
+            track->effects.push_back(command.effect);
+            base::Status status = timeline.validate();
+            if (!status.ok()) {
+                track->effects.pop_back();
+                return status;
+            }
+            return make_remove_track_effect(command.parent, command.effect.id);
+        }
+        case PrimitiveEditCommandKind::RemoveTrackEffect: {
+            Track* track = timeline.find_track(command.parent);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            if (!is_effect_track_kind(track->kind)) {
+                return invalid("track does not support effects");
+            }
+            const auto iterator =
+                std::find_if(track->effects.begin(), track->effects.end(),
+                             [&command](const Effect& effect) {
+                                 return effect.id == command.target;
+                             });
+            if (iterator == track->effects.end()) {
+                return not_found("effect not found");
+            }
+            if (track->effects.size() <= 1U) {
+                return invalid("cannot remove last effect from effect track");
+            }
+            Effect removed = *iterator;
+            track->effects.erase(iterator);
+            return make_add_track_effect(command.parent, std::move(removed));
+        }
+        case PrimitiveEditCommandKind::SetTrackEffectParam: {
+            Track* track = timeline.find_track(command.parent);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            if (!is_effect_track_kind(track->kind)) {
+                return invalid("track does not support effects");
+            }
+            auto iterator =
+                std::find_if(track->effects.begin(), track->effects.end(),
+                             [&command](const Effect& effect) {
+                                 return effect.id == command.target;
+                             });
+            if (iterator == track->effects.end()) {
+                return not_found("effect not found");
+            }
+            if (command.param_name.empty() || !command.value.has_value()) {
+                return invalid("effect parameter name or value is missing");
+            }
+            if (iterator->params.is_animated(command.param_name) &&
+                !command.replace_animated) {
+                return invalid("effect parameter is animated");
+            }
+            PrimitiveEditCommand inverse;
+            const auto existing = iterator->params.constants.find(command.param_name);
+            if (existing != iterator->params.constants.end()) {
+                inverse = make_set_track_effect_param(command.parent, command.target,
+                                                      command.param_name, existing->second);
+            } else if (const auto keyed = iterator->params.tracks.find(command.param_name);
+                       keyed != iterator->params.tracks.end()) {
+                inverse = make_set_track_effect_keyframe(command.parent, command.target,
+                                                         command.param_name,
+                                                         keyed->second.keys);
+            } else {
+                return not_found("effect parameter not found");
+            }
+            iterator->params.set(command.param_name, *command.value);
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackEffectKeyframe: {
+            Track* track = timeline.find_track(command.parent);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            if (!is_effect_track_kind(track->kind)) {
+                return invalid("track does not support effects");
+            }
+            auto effect_it = std::find_if(track->effects.begin(), track->effects.end(),
+                                          [&command](const Effect& effect) {
+                                              return effect.id == command.target;
+                                          });
+            if (effect_it == track->effects.end()) {
+                return not_found("effect not found");
+            }
+            if (command.param_name.empty()) {
+                return invalid("effect parameter name is missing");
+            }
+            PrimitiveEditCommand inverse;
+            if (const auto existing = effect_it->params.tracks.find(command.param_name);
+                existing != effect_it->params.tracks.end()) {
+                inverse = make_set_track_effect_keyframe(
+                    command.parent, command.target, command.param_name,
+                    existing->second.keys);
+            } else if (const auto constant =
+                           effect_it->params.constants.find(command.param_name);
+                       constant != effect_it->params.constants.end()) {
+                inverse = make_set_track_effect_param(command.parent, command.target,
+                                                      command.param_name, constant->second);
+                inverse.replace_animated = true;
+            } else {
+                inverse = make_remove_track_effect_keyframe(command.parent, command.target,
+                                                            command.param_name);
+            }
+            KeyframeTrack keyframe_track;
+            keyframe_track.keys = command.keyframes;
+            effect_it->params.set_track(command.param_name, std::move(keyframe_track));
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::RemoveTrackEffectKeyframe: {
+            Track* track = timeline.find_track(command.parent);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            if (!is_effect_track_kind(track->kind)) {
+                return invalid("track does not support effects");
+            }
+            auto effect_it = std::find_if(track->effects.begin(), track->effects.end(),
+                                          [&command](const Effect& effect) {
+                                              return effect.id == command.target;
+                                          });
+            if (effect_it == track->effects.end()) {
+                return not_found("effect not found");
+            }
+            const auto existing = effect_it->params.tracks.find(command.param_name);
+            if (existing == effect_it->params.tracks.end()) {
+                return not_found("effect keyframe track not found");
+            }
+            PrimitiveEditCommand inverse = make_set_track_effect_keyframe(
+                command.parent, command.target, command.param_name, existing->second.keys);
+            effect_it->params.tracks.erase(existing);
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::SetTrackEffectActiveRange: {
+            Track* track = timeline.find_track(command.parent);
+            if (track == nullptr) {
+                return not_found("track not found");
+            }
+            if (!is_effect_track_kind(track->kind)) {
+                return invalid("track does not support effects");
+            }
+            auto iterator =
+                std::find_if(track->effects.begin(), track->effects.end(),
+                             [&command](const Effect& effect) {
+                                 return effect.id == command.target;
+                             });
+            if (iterator == track->effects.end()) {
+                return not_found("effect not found");
+            }
+            if (!command.active_range.empty() && !command.active_range.valid()) {
+                return invalid("effect active range is invalid");
+            }
+            PrimitiveEditCommand inverse = make_set_track_effect_active_range(
+                command.parent, command.target, iterator->active_range);
+            iterator->active_range = command.active_range;
             return inverse;
         }
         case PrimitiveEditCommandKind::AddClip: {

@@ -112,6 +112,44 @@ base::Status apply_effect_params(const Descriptor& descriptor, ParamSet& params,
     return base::Status::success();
 }
 
+bool is_effect_track_kind(TrackKind kind) {
+    return kind == TrackKind::Effect || kind == TrackKind::Algorithm;
+}
+
+bool track_effect_type_allowed(TrackKind kind, EffectType type) {
+    if (kind == TrackKind::Effect) {
+        switch (type) {
+            case EffectType::Brightness:
+            case EffectType::Contrast:
+            case EffectType::Saturation:
+            case EffectType::Invert:
+            case EffectType::Blur:
+            case EffectType::ColorConvert:
+            case EffectType::Scale:
+            case EffectType::Custom:
+            case EffectType::Sticker:
+                return true;
+            case EffectType::ModelSegmentation:
+            case EffectType::ModelGeneric:
+                return false;
+        }
+        return false;
+    }
+    if (kind == TrackKind::Algorithm) {
+        return type == EffectType::ModelSegmentation || type == EffectType::ModelGeneric;
+    }
+    return false;
+}
+
+void collect_descendant_tracks_postorder(const Timeline& timeline, const TrackId& id,
+                                         std::vector<TrackId>& out) {
+    const std::vector<const Track*> children = timeline.track_children(id);
+    for (auto iterator = children.rbegin(); iterator != children.rend(); ++iterator) {
+        collect_descendant_tracks_postorder(timeline, (*iterator)->id, out);
+        out.push_back((*iterator)->id);
+    }
+}
+
 base::Status translate_impl(const NleSessionImpl& session, const Timeline& timeline,
                             const EditCommand& command, std::vector<PrimitiveEditCommand>& out,
                             std::vector<UUID128>& affected) {
@@ -124,12 +162,93 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 track.kind = item.kind;
                 track.layer = item.layer;
                 track.name = item.name;
+                if (item.kind == TrackKind::Effect ||
+                    item.kind == TrackKind::Algorithm) {
+                    if (!item.parent.has_value()) {
+                        return invalid("effect track requires a video parent");
+                    }
+                    const Track* parent = timeline.find_track(*item.parent);
+                    if (parent == nullptr) {
+                        return not_found("parent track not found");
+                    }
+                    if (parent->kind != TrackKind::Video) {
+                        return invalid("effect track parent must be a video track");
+                    }
+                    if (!item.effect_type.has_value()) {
+                        return invalid("effect track requires an effect type");
+                    }
+                    if (!track_effect_type_allowed(item.kind, *item.effect_type)) {
+                        return invalid("effect type is not allowed for track kind");
+                    }
+                    auto effect = make_default_effect(*item.effect_type, generate_uuid_v7(),
+                                                      item.active_range);
+                    if (!effect.ok()) {
+                        return effect.status();
+                    }
+                    auto descriptor = effect_descriptor(*item.effect_type);
+                    if (!descriptor.ok()) {
+                        return descriptor.status();
+                    }
+                    const base::Status status = apply_effect_params(
+                        descriptor.value(), effect.value().params, item.params);
+                    if (!status.ok()) {
+                        return status;
+                    }
+                    track.parent_id = *item.parent;
+                    track.effects.push_back(effect.value());
+                    const EffectId effect_id = effect.value().id;
+                    out.push_back(make_add_track(std::move(track)));
+                    affected.push_back(out.back().target);
+                    affected.push_back(effect_id);
+                    return base::Status::success();
+                }
+                if (item.effect_type.has_value()) {
+                    return invalid("effect type requires an effect or algorithm track");
+                }
+                if (item.parent.has_value()) {
+                    const Track* parent = timeline.find_track(*item.parent);
+                    if (parent == nullptr) {
+                        return not_found("parent track not found");
+                    }
+                    if (item.kind != TrackKind::Audio ||
+                        parent->kind != TrackKind::Video) {
+                        return invalid("track cannot have the requested parent");
+                    }
+                    track.parent_id = *item.parent;
+                    track.link_state = TrackLinkState::Linked;
+                    track.linked_track_id = *item.parent;
+                }
                 out.push_back(make_add_track(std::move(track)));
                 affected.push_back(out.back().target);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RemoveTrackCommand>) {
                 if (timeline.find_track(item.track) == nullptr) {
                     return not_found("track not found");
+                }
+                std::vector<TrackId> descendants;
+                collect_descendant_tracks_postorder(timeline, item.track, descendants);
+                std::vector<TrackId> removed_ids = descendants;
+                removed_ids.push_back(item.track);
+                for (const TrackId& id : descendants) {
+                    out.push_back(make_remove_track(id));
+                    affected.push_back(id);
+                }
+                for (const Track& track : timeline.tracks) {
+                    if (std::find(removed_ids.begin(), removed_ids.end(), track.id) !=
+                        removed_ids.end()) {
+                        continue;
+                    }
+                    if (!track.linked_track_id.has_value()) {
+                        continue;
+                    }
+                    if (std::find(removed_ids.begin(), removed_ids.end(),
+                                  *track.linked_track_id) == removed_ids.end()) {
+                        continue;
+                    }
+                    out.push_back(make_set_track_parent(track.id, track.parent_id,
+                                                        TrackLinkState::None,
+                                                        std::nullopt));
+                    affected.push_back(track.id);
                 }
                 out.push_back(make_remove_track(item.track));
                 affected.push_back(item.track);
@@ -188,6 +307,47 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 out.push_back(make_set_track_name(item.track, item.name));
                 affected.push_back(item.track);
                 return base::Status::success();
+            } else if constexpr (std::is_same_v<T, DetachAudioTrackCommand>) {
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (track->kind != TrackKind::Audio) {
+                    return invalid("detach requires an audio track");
+                }
+                if (!track->parent_id.has_value() ||
+                    track->link_state != TrackLinkState::Linked) {
+                    return invalid("audio track is not linked to a video track");
+                }
+                const Track* parent = timeline.find_track(*track->parent_id);
+                if (parent == nullptr || parent->kind != TrackKind::Video) {
+                    return invalid("linked audio parent must be a video track");
+                }
+                out.push_back(make_set_track_parent(
+                    item.track, std::nullopt, TrackLinkState::Detached,
+                    std::optional<UUID128>{*track->parent_id}));
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, AttachAudioTrackCommand>) {
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (track->kind != TrackKind::Audio) {
+                    return invalid("attach requires an audio track");
+                }
+                const Track* video = timeline.find_track(item.video_track);
+                if (video == nullptr) {
+                    return not_found("video track not found");
+                }
+                if (video->kind != TrackKind::Video) {
+                    return invalid("attach target must be a video track");
+                }
+                out.push_back(make_set_track_parent(
+                    item.track, item.video_track, TrackLinkState::Linked,
+                    std::optional<UUID128>{item.video_track}));
+                affected.push_back(item.track);
+                return base::Status::success();
             } else if constexpr (std::is_same_v<T, InsertClipCommand>) {
                 const Track* track = timeline.find_track(item.track);
                 if (track == nullptr) {
@@ -199,6 +359,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 Clip clip;
                 clip.id = generate_uuid_v7();
                 std::string fallback_name = "Clip";
+                bool has_audio = false;
                 if (item.nested_timeline.has_value()) {
                     clip.source = NestedTimeline{*item.nested_timeline};
                     clip.source_frame_rate = timeline.project_frame_rate;
@@ -220,6 +381,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     if (!asset->display_name.empty()) {
                         fallback_name = asset->display_name;
                     }
+                    has_audio = asset->sample_rate > 0;
                 }
                 if (item.name.empty()) {
                     clip.name = fallback_name;
@@ -235,8 +397,51 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     return invalid("clip speed is invalid");
                 }
                 clip.speed = item.speed;
+                const bool create_linked_audio =
+                    item.link_audio && track->kind == TrackKind::Video && has_audio &&
+                    !item.nested_timeline.has_value();
+                Clip audio_clip;
+                if (create_linked_audio) {
+                    audio_clip.id = generate_uuid_v7();
+                    audio_clip.name = clip.name;
+                    audio_clip.source = clip.source;
+                    audio_clip.source_frame_rate = clip.source_frame_rate;
+                    audio_clip.source_range = clip.source_range;
+                    audio_clip.timeline_range = clip.timeline_range;
+                    audio_clip.speed = clip.speed;
+                }
                 out.push_back(make_add_clip(item.track, std::move(clip)));
                 affected.push_back(out.back().target);
+                if (create_linked_audio) {
+                    const Track* existing_audio = nullptr;
+                    for (const Track& candidate : timeline.tracks) {
+                        if (candidate.kind == TrackKind::Audio &&
+                            candidate.parent_id.has_value() &&
+                            *candidate.parent_id == item.track &&
+                            candidate.link_state == TrackLinkState::Linked) {
+                            existing_audio = &candidate;
+                            break;
+                        }
+                    }
+                    TrackId audio_track_id{};
+                    if (existing_audio != nullptr) {
+                        audio_track_id = existing_audio->id;
+                    } else {
+                        Track audio;
+                        audio.id = generate_uuid_v7();
+                        audio.kind = TrackKind::Audio;
+                        audio.layer = 0;
+                        audio.parent_id = item.track;
+                        audio.link_state = TrackLinkState::Linked;
+                        audio.linked_track_id = item.track;
+                        out.push_back(make_add_track(std::move(audio)));
+                        audio_track_id = out.back().target;
+                        affected.push_back(audio_track_id);
+                    }
+                    const ClipId audio_clip_id = audio_clip.id;
+                    out.push_back(make_add_clip(audio_track_id, std::move(audio_clip)));
+                    affected.push_back(audio_clip_id);
+                }
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RemoveClipCommand>) {
                 const Clip* clip = timeline.find_clip(item.clip);
@@ -490,6 +695,152 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 affected.push_back(item.effect);
                 affected.push_back(item.clip);
                 return base::Status::success();
+            } else if constexpr (std::is_same_v<T, AddTrackEffectCommand>) {
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (!is_effect_track_kind(track->kind)) {
+                    return invalid("track does not support effects");
+                }
+                if (!track_effect_type_allowed(track->kind, item.type)) {
+                    return invalid("effect type is not allowed for track kind");
+                }
+                const EffectId effect_id = generate_uuid_v7();
+                auto effect = make_default_effect(item.type, effect_id, item.active_range);
+                if (!effect.ok()) {
+                    return effect.status();
+                }
+                auto descriptor = effect_descriptor(item.type);
+                if (!descriptor.ok()) {
+                    return descriptor.status();
+                }
+                const base::Status status = apply_effect_params(
+                    descriptor.value(), effect.value().params, item.params);
+                if (!status.ok()) {
+                    return status;
+                }
+                out.push_back(make_add_track_effect(item.track, effect.value()));
+                affected.push_back(effect_id);
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, RemoveTrackEffectCommand>) {
+                out.push_back(make_remove_track_effect(item.track, item.effect));
+                affected.push_back(item.effect);
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetTrackEffectParamCommand>) {
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (!is_effect_track_kind(track->kind)) {
+                    return invalid("track does not support effects");
+                }
+                const auto effect_it =
+                    std::find_if(track->effects.begin(), track->effects.end(),
+                                 [&item](const Effect& effect) {
+                                     return effect.id == item.effect;
+                                 });
+                if (effect_it == track->effects.end()) {
+                    return not_found("effect not found");
+                }
+                if (effect_it->params.is_animated(item.param)) {
+                    return invalid("effect parameter is animated");
+                }
+                auto descriptor = effect_descriptor(effect_it->type);
+                if (!descriptor.ok()) {
+                    return descriptor.status();
+                }
+                auto param = find_param(descriptor.value().params, item.param);
+                if (!param.ok()) {
+                    return param.status();
+                }
+                const base::Status valid = validate_param_value(param.value(), item.value);
+                if (!valid.ok()) {
+                    return valid;
+                }
+                out.push_back(make_set_track_effect_param(item.track, item.effect, item.param,
+                                                           item.value));
+                affected.push_back(item.effect);
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetTrackEffectKeyframeCommand>) {
+                if (item.keyframes.empty()) {
+                    return invalid("effect keyframe list is empty");
+                }
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (!is_effect_track_kind(track->kind)) {
+                    return invalid("track does not support effects");
+                }
+                const auto effect_it =
+                    std::find_if(track->effects.begin(), track->effects.end(),
+                                 [&item](const Effect& effect) {
+                                     return effect.id == item.effect;
+                                 });
+                if (effect_it == track->effects.end()) {
+                    return not_found("effect not found");
+                }
+                auto descriptor = effect_descriptor(effect_it->type);
+                if (!descriptor.ok()) {
+                    return descriptor.status();
+                }
+                auto param = find_param(descriptor.value().params, item.param);
+                if (!param.ok()) {
+                    return param.status();
+                }
+                if (!param.value().animatable ||
+                    param.value().type != ParamValueType::Float) {
+                    return invalid("effect parameter is not animatable: " + item.param);
+                }
+                std::vector<Keyframe> keys;
+                keys.reserve(item.keyframes.size());
+                for (const KeyframeSnapshot& key : item.keyframes) {
+                    const base::Status valid =
+                        validate_param_value(param.value(), ParamValue{key.value});
+                    if (!valid.ok()) {
+                        return valid;
+                    }
+                    keys.push_back(Keyframe{key.frame, key.value, key.interp});
+                }
+                out.push_back(make_set_track_effect_keyframe(
+                    item.track, item.effect, item.param, std::move(keys)));
+                affected.push_back(item.effect);
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, RemoveTrackEffectKeyframeCommand>) {
+                out.push_back(make_remove_track_effect_keyframe(
+                    item.track, item.effect, item.param));
+                affected.push_back(item.effect);
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetTrackEffectActiveRangeCommand>) {
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (!is_effect_track_kind(track->kind)) {
+                    return invalid("track does not support effects");
+                }
+                const auto effect_it =
+                    std::find_if(track->effects.begin(), track->effects.end(),
+                                 [&item](const Effect& effect) {
+                                     return effect.id == item.effect;
+                                 });
+                if (effect_it == track->effects.end()) {
+                    return not_found("effect not found");
+                }
+                if (!item.active_range.empty() && !item.active_range.valid()) {
+                    return invalid("effect active range is invalid");
+                }
+                out.push_back(make_set_track_effect_active_range(
+                    item.track, item.effect, item.active_range));
+                affected.push_back(item.effect);
+                affected.push_back(item.track);
+                return base::Status::success();
             } else if constexpr (std::is_same_v<T, AddTransitionCommand>) {
                 const Clip* clip = timeline.find_clip(item.clip);
                 if (clip == nullptr) {
@@ -576,6 +927,11 @@ void prune_selection(TimelineSelection& selection, const Timeline& timeline) {
                        [&timeline](const EffectId& id) {
                            bool found = false;
                            for (const Track& track : timeline.tracks) {
+                               for (const Effect& effect : track.effects) {
+                                   if (effect.id == id) {
+                                       found = true;
+                                   }
+                               }
                                for (const Clip& clip : track.clips) {
                                    for (const Effect& effect : clip.effects) {
                                        if (effect.id == id) {
@@ -1005,6 +1361,11 @@ base::Status EditService::set_selection(TimelineSelection selection) {
     for (const EffectId& id : selection.effects) {
         bool found = false;
         for (const Track& track : timeline.tracks) {
+            for (const Effect& effect : track.effects) {
+                if (effect.id == id) {
+                    found = true;
+                }
+            }
             for (const Clip& clip : track.clips) {
                 for (const Effect& effect : clip.effects) {
                     if (effect.id == id) {

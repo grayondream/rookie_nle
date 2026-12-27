@@ -2,7 +2,9 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <thread>
 #include <vector>
@@ -56,6 +58,47 @@ void write_dummy_file(const std::filesystem::path& path, const std::string& cont
         ASSERT_TRUE(encoder.value().write_frame(data).ok());
     }
     ASSERT_TRUE(encoder.value().finish().ok());
+}
+
+void write_wav_u16(std::ofstream& stream, std::uint16_t value) {
+    const char bytes[2] = {static_cast<char>(value & 0xFF),
+                           static_cast<char>((value >> 8) & 0xFF)};
+    stream.write(bytes, 2);
+}
+
+void write_wav_u32(std::ofstream& stream, std::uint32_t value) {
+    const char bytes[4] = {static_cast<char>(value & 0xFF),
+                           static_cast<char>((value >> 8) & 0xFF),
+                           static_cast<char>((value >> 16) & 0xFF),
+                           static_cast<char>((value >> 24) & 0xFF)};
+    stream.write(bytes, 4);
+}
+
+void write_test_wav(const std::filesystem::path& path, int sample_rate, int channels,
+                    std::size_t frames) {
+    const std::uint32_t data_bytes =
+        static_cast<std::uint32_t>(frames * static_cast<std::size_t>(channels) * 2U);
+    std::ofstream stream(path, std::ios::binary);
+    ASSERT_TRUE(stream.is_open());
+    stream.write("RIFF", 4);
+    write_wav_u32(stream, 36U + data_bytes);
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    write_wav_u32(stream, 16);
+    write_wav_u16(stream, 1);
+    write_wav_u16(stream, static_cast<std::uint16_t>(channels));
+    write_wav_u32(stream, static_cast<std::uint32_t>(sample_rate));
+    write_wav_u32(stream, static_cast<std::uint32_t>(sample_rate * channels * 2));
+    write_wav_u16(stream, static_cast<std::uint16_t>(channels * 2));
+    write_wav_u16(stream, 16);
+    stream.write("data", 4);
+    write_wav_u32(stream, data_bytes);
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        for (int channel = 0; channel < channels; ++channel) {
+            (void)channel;
+            write_wav_u16(stream, 0);
+        }
+    }
 }
 
 template <typename Predicate>
@@ -978,6 +1021,236 @@ TEST(PublicApiTest, SavesAndReopensProjectContainer) {
     ASSERT_TRUE(restored_assets.ok());
     ASSERT_EQ(restored_assets.value().size(), 1U);
     EXPECT_EQ(restored_assets.value().front().id, media_id);
+}
+
+TEST(PublicApiTest, AddsHierarchicalTracksAndTrackEffects) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    auto v1_result = session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"});
+    ASSERT_TRUE(v1_result.ok()) << v1_result.status().message();
+    const TrackId v1 = v1_result.value().affected[0];
+
+    auto missing_type = session->edit().submit(
+        AddTrackCommand{TrackKind::Effect, 0, "Bad", v1});
+    EXPECT_FALSE(missing_type.ok());
+    EXPECT_EQ(missing_type.status().code(), base::ErrorCode::kInvalidArgument);
+
+    auto wrong_matrix = session->edit().submit(
+        AddTrackCommand{TrackKind::Algorithm, 0, "Bad", v1, EffectType::Brightness, {}, {}});
+    EXPECT_FALSE(wrong_matrix.ok());
+    EXPECT_EQ(wrong_matrix.status().code(), base::ErrorCode::kInvalidArgument);
+
+    auto unavailable_model = session->edit().submit(
+        AddTrackCommand{TrackKind::Algorithm, 0, "Seg", v1, EffectType::ModelSegmentation,
+                        {}, {}});
+    EXPECT_FALSE(unavailable_model.ok());
+
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 0;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    grade_command.params["brightness"] = 0.4F;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    ASSERT_GE(grade_result.value().affected.size(), 2U);
+    const TrackId grade = grade_result.value().affected[0];
+    const EffectId initial_effect = grade_result.value().affected[1];
+
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 2U);
+    bool found_effect_track = false;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == grade) {
+            found_effect_track = true;
+            EXPECT_EQ(track.kind, TrackKind::Effect);
+        }
+    }
+    EXPECT_TRUE(found_effect_track);
+
+    auto remove_last =
+        session->edit().submit(RemoveTrackEffectCommand{grade, initial_effect});
+    EXPECT_FALSE(remove_last.ok());
+    EXPECT_EQ(remove_last.status().code(), base::ErrorCode::kInvalidArgument);
+
+    AddTrackEffectCommand add_invert;
+    add_invert.track = grade;
+    add_invert.type = EffectType::Invert;
+    auto invert_result = session->edit().submit(add_invert);
+    ASSERT_TRUE(invert_result.ok()) << invert_result.status().message();
+    ASSERT_EQ(invert_result.value().affected.size(), 2U);
+    const EffectId invert_effect = invert_result.value().affected[0];
+    EXPECT_EQ(invert_result.value().affected[1], grade);
+
+    auto set_param = session->edit().submit(
+        SetTrackEffectParamCommand{grade, invert_effect, "amount", 0.5F});
+    ASSERT_TRUE(set_param.ok()) << set_param.status().message();
+    auto bad_param = session->edit().submit(
+        SetTrackEffectParamCommand{grade, invert_effect, "amount", 2.0F});
+    EXPECT_FALSE(bad_param.ok());
+    EXPECT_EQ(bad_param.status().code(), base::ErrorCode::kInvalidArgument);
+
+    SetTrackEffectKeyframeCommand keyframes;
+    keyframes.track = grade;
+    keyframes.effect = invert_effect;
+    keyframes.param = "amount";
+    keyframes.keyframes = {{0, 0.0F, InterpType::Linear},
+                           {10, 1.0F, InterpType::Linear}};
+    auto keyframe_result = session->edit().submit(keyframes);
+    ASSERT_TRUE(keyframe_result.ok()) << keyframe_result.status().message();
+    auto empty_keyframes = session->edit().submit(
+        SetTrackEffectKeyframeCommand{grade, invert_effect, "amount", {}});
+    EXPECT_FALSE(empty_keyframes.ok());
+
+    auto active_range = session->edit().submit(
+        SetTrackEffectActiveRangeCommand{grade, invert_effect, FrameRange{0, 4}});
+    ASSERT_TRUE(active_range.ok()) << active_range.status().message();
+
+    auto remove_keyframes = session->edit().submit(
+        RemoveTrackEffectKeyframeCommand{grade, invert_effect, "amount"});
+    ASSERT_TRUE(remove_keyframes.ok()) << remove_keyframes.status().message();
+    ASSERT_TRUE(session->edit().undo().ok());
+    ASSERT_TRUE(session->edit().redo().ok());
+
+    ASSERT_TRUE(session->edit().submit(RemoveTrackEffectCommand{grade, invert_effect}).ok());
+    auto remove_remaining =
+        session->edit().submit(RemoveTrackEffectCommand{grade, initial_effect});
+    EXPECT_FALSE(remove_remaining.ok());
+    EXPECT_EQ(remove_remaining.status().code(), base::ErrorCode::kInvalidArgument);
+
+    auto removed = session->edit().submit(RemoveTrackCommand{v1});
+    ASSERT_TRUE(removed.ok()) << removed.status().message();
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    EXPECT_TRUE(snapshot.value().tracks.empty());
+    ASSERT_TRUE(session->edit().undo().ok());
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    EXPECT_EQ(snapshot.value().tracks.size(), 2U);
+}
+
+TEST(PublicApiTest, InsertClipCreatesLinkedChildAudioTrackAndDetaches) {
+    TempDir directory;
+    const auto wav_path = directory.path() / "audio.wav";
+    write_test_wav(wav_path, 48000, 2, 4800);
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const MediaId media_id = import_dummy_media(*session, wav_path);
+
+    auto v1_result = session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V1"});
+    ASSERT_TRUE(v1_result.ok());
+    const TrackId v1 = v1_result.value().affected[0];
+    auto v2_result = session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V2"});
+    ASSERT_TRUE(v2_result.ok());
+    const TrackId v2 = v2_result.value().affected[0];
+
+    InsertClipCommand insert;
+    insert.track = v1;
+    insert.media = media_id;
+    insert.timeline_range = FrameRange{0, 10};
+    insert.source_range = FrameRange{0, 10};
+    auto first = session->edit().submit(insert);
+    ASSERT_TRUE(first.ok()) << first.status().message();
+    ASSERT_EQ(first.value().affected.size(), 3U);
+    const ClipId video_clip = first.value().affected[0];
+    const TrackId audio_track = first.value().affected[1];
+    const ClipId audio_clip = first.value().affected[2];
+
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 3U);
+    bool found_audio = false;
+    bool found_video_clip = false;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == v1) {
+            ASSERT_EQ(track.clips.size(), 1U);
+            EXPECT_EQ(track.clips[0].id, video_clip);
+            found_video_clip = true;
+        } else if (track.id == audio_track) {
+            found_audio = true;
+            EXPECT_EQ(track.kind, TrackKind::Audio);
+            ASSERT_EQ(track.clips.size(), 1U);
+            EXPECT_EQ(track.clips[0].id, audio_clip);
+            EXPECT_EQ(track.clips[0].timeline_range, (FrameRange{0, 10}));
+            EXPECT_EQ(track.clips[0].speed, (Rational{1, 1}));
+        }
+    }
+    EXPECT_TRUE(found_audio);
+    EXPECT_TRUE(found_video_clip);
+
+    insert.timeline_range = FrameRange{10, 10};
+    insert.source_range = FrameRange{10, 10};
+    insert.speed = Rational{2, 1};
+    auto second = session->edit().submit(insert);
+    ASSERT_TRUE(second.ok()) << second.status().message();
+    ASSERT_EQ(second.value().affected.size(), 2U);
+    const ClipId second_audio_clip = second.value().affected[1];
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 3U);
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == audio_track) {
+            ASSERT_EQ(track.clips.size(), 2U);
+            EXPECT_EQ(track.clips[1].id, second_audio_clip);
+            EXPECT_EQ(track.clips[1].timeline_range, (FrameRange{10, 10}));
+            EXPECT_EQ(track.clips[1].speed, (Rational{2, 1}));
+        }
+    }
+
+    insert.timeline_range = FrameRange{20, 10};
+    insert.source_range = FrameRange{20, 10};
+    insert.speed = Rational{1, 1};
+    insert.link_audio = false;
+    auto third = session->edit().submit(insert);
+    ASSERT_TRUE(third.ok()) << third.status().message();
+    ASSERT_EQ(third.value().affected.size(), 1U);
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 3U);
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == audio_track) {
+            EXPECT_EQ(track.clips.size(), 2U);
+        }
+    }
+
+    ASSERT_TRUE(session->edit().submit(DetachAudioTrackCommand{audio_track}).ok());
+    EXPECT_FALSE(session->edit().submit(DetachAudioTrackCommand{audio_track}).ok());
+    EXPECT_FALSE(
+        session->edit().submit(AttachAudioTrackCommand{audio_track, audio_track}).ok());
+    ASSERT_TRUE(session->edit().submit(AttachAudioTrackCommand{audio_track, v2}).ok());
+    ASSERT_TRUE(session->edit().undo().ok());
+
+    ASSERT_TRUE(session->edit().submit(RemoveTrackCommand{v1}).ok());
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 2U);
+    bool detached_survives = false;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == audio_track) {
+            detached_survives = true;
+            EXPECT_EQ(track.clips.size(), 2U);
+        }
+    }
+    EXPECT_TRUE(detached_survives);
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    EXPECT_EQ(snapshot.value().tracks.size(), 3U);
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    ASSERT_TRUE(session->edit().submit(RemoveTrackCommand{v1}).ok());
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    ASSERT_EQ(snapshot.value().tracks.size(), 1U);
+    EXPECT_EQ(snapshot.value().tracks[0].id, v2);
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok());
+    EXPECT_EQ(snapshot.value().tracks.size(), 3U);
 }
 
 }  // namespace

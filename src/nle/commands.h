@@ -15,6 +15,10 @@ struct AddTrackCommand {
     TrackKind kind{TrackKind::Video};
     int layer{0};
     std::string name{};
+    std::optional<TrackId> parent{};
+    std::optional<EffectType> effect_type{};
+    std::map<std::string, ParamValue> params{};
+    FrameRange active_range{};
 
     bool operator==(const AddTrackCommand&) const noexcept = default;
 };
@@ -67,6 +71,19 @@ struct RenameTrackCommand {
     bool operator==(const RenameTrackCommand&) const noexcept = default;
 };
 
+struct DetachAudioTrackCommand {
+    TrackId track{};
+
+    bool operator==(const DetachAudioTrackCommand&) const noexcept = default;
+};
+
+struct AttachAudioTrackCommand {
+    TrackId track{};
+    TrackId video_track{};
+
+    bool operator==(const AttachAudioTrackCommand&) const noexcept = default;
+};
+
 struct InsertClipCommand {
     TrackId track{};
     MediaId media{};
@@ -75,6 +92,7 @@ struct InsertClipCommand {
     FrameRange source_range{};
     Rational speed{1, 1};
     std::string name{};
+    bool link_audio{true};
 
     bool operator==(const InsertClipCommand&) const noexcept = default;
 };
@@ -189,6 +207,56 @@ struct SetEffectActiveRangeCommand {
     bool operator==(const SetEffectActiveRangeCommand&) const noexcept = default;
 };
 
+struct AddTrackEffectCommand {
+    TrackId track{};
+    EffectType type{EffectType::Brightness};
+    std::map<std::string, ParamValue> params{};
+    FrameRange active_range{};
+
+    bool operator==(const AddTrackEffectCommand&) const noexcept = default;
+};
+
+struct RemoveTrackEffectCommand {
+    TrackId track{};
+    EffectId effect{};
+
+    bool operator==(const RemoveTrackEffectCommand&) const noexcept = default;
+};
+
+struct SetTrackEffectParamCommand {
+    TrackId track{};
+    EffectId effect{};
+    std::string param{};
+    ParamValue value{std::int64_t{0}};
+
+    bool operator==(const SetTrackEffectParamCommand&) const noexcept = default;
+};
+
+struct SetTrackEffectKeyframeCommand {
+    TrackId track{};
+    EffectId effect{};
+    std::string param{};
+    std::vector<KeyframeSnapshot> keyframes{};
+
+    bool operator==(const SetTrackEffectKeyframeCommand&) const noexcept = default;
+};
+
+struct RemoveTrackEffectKeyframeCommand {
+    TrackId track{};
+    EffectId effect{};
+    std::string param{};
+
+    bool operator==(const RemoveTrackEffectKeyframeCommand&) const noexcept = default;
+};
+
+struct SetTrackEffectActiveRangeCommand {
+    TrackId track{};
+    EffectId effect{};
+    FrameRange active_range{};
+
+    bool operator==(const SetTrackEffectActiveRangeCommand&) const noexcept = default;
+};
+
 struct AddTransitionCommand {
     ClipId clip{};
     Boundary boundary{Boundary::Out};
@@ -230,6 +298,8 @@ using EditCommand = std::variant<
     SetTrackMutedCommand,
     SetTrackSoloCommand,
     RenameTrackCommand,
+    DetachAudioTrackCommand,
+    AttachAudioTrackCommand,
     InsertClipCommand,
     RemoveClipCommand,
     MoveClipCommand,
@@ -245,6 +315,12 @@ using EditCommand = std::variant<
     RemoveEffectKeyframeCommand,
     ReorderEffectCommand,
     SetEffectActiveRangeCommand,
+    AddTrackEffectCommand,
+    RemoveTrackEffectCommand,
+    SetTrackEffectParamCommand,
+    SetTrackEffectKeyframeCommand,
+    RemoveTrackEffectKeyframeCommand,
+    SetTrackEffectActiveRangeCommand,
     AddTransitionCommand,
     RemoveTransitionCommand,
     SetTransitionParamCommand,

@@ -216,6 +216,134 @@ TEST(EditSessionTest, EffectAndTransitionCommandsAreUndoable) {
     EXPECT_TRUE(session.snapshot()->find_clip(clip.id)->transitions.empty());
 }
 
+TEST(EditSessionTest, HierarchicalTrackPrimitivesUndoCascadeAndRejectLastTrackEffect) {
+    Timeline initial;
+    initial.project_frame_rate = Rational{30, 1};
+    EditSession session(initial);
+
+    Track v1 = video_track();
+    Track v2 = video_track();
+    v2.layer = 1;
+    v2.name = "V2";
+    ASSERT_TRUE(session.apply(make_add_track(v1)).ok());
+    ASSERT_TRUE(session.apply(make_add_track(v2)).ok());
+
+    Effect brightness;
+    brightness.id = generate_uuid_v7();
+    brightness.type = EffectType::Brightness;
+    brightness.params.set("brightness", 0.25F);
+
+    Track grade;
+    grade.id = generate_uuid_v7();
+    grade.kind = TrackKind::Effect;
+    grade.layer = 0;
+    grade.name = "Grade";
+    grade.parent_id = v1.id;
+    grade.effects.push_back(brightness);
+    ASSERT_TRUE(session.apply(make_add_track(grade)).ok());
+
+    const auto reject_root = session.apply(make_set_track_parent(grade.id, std::nullopt));
+    ASSERT_FALSE(reject_root.ok());
+    EXPECT_EQ(reject_root.code(), base::ErrorCode::kInvalidArgument);
+    ASSERT_NE(session.snapshot()->find_track(grade.id)->parent_id, std::nullopt);
+    EXPECT_EQ(*session.snapshot()->find_track(grade.id)->parent_id, v1.id);
+
+    ASSERT_TRUE(session.apply(make_set_track_parent(grade.id, v2.id)).ok());
+    ASSERT_NE(session.snapshot()->find_track(grade.id)->parent_id, std::nullopt);
+    EXPECT_EQ(*session.snapshot()->find_track(grade.id)->parent_id, v2.id);
+    ASSERT_TRUE(session.undo().ok());
+    EXPECT_EQ(*session.snapshot()->find_track(grade.id)->parent_id, v1.id);
+    ASSERT_TRUE(session.redo().ok());
+    EXPECT_EQ(*session.snapshot()->find_track(grade.id)->parent_id, v2.id);
+    ASSERT_TRUE(session.undo().ok());
+
+    const auto remove_parent = session.apply(make_remove_track(v1.id));
+    EXPECT_FALSE(remove_parent.ok());
+    EXPECT_EQ(remove_parent.code(), base::ErrorCode::kInvalidArgument);
+    EXPECT_NE(session.snapshot()->find_track(grade.id), nullptr);
+
+    const auto duplicate_effect = session.apply(make_add_track_effect(grade.id, brightness));
+    EXPECT_FALSE(duplicate_effect.ok());
+    EXPECT_EQ(duplicate_effect.code(), base::ErrorCode::kAlreadyExists);
+
+    Effect invert;
+    invert.id = generate_uuid_v7();
+    invert.type = EffectType::Invert;
+    invert.params.set("amount", 1.0F);
+    ASSERT_TRUE(session.apply(make_add_track_effect(grade.id, invert)).ok());
+    ASSERT_EQ(session.snapshot()->find_track(grade.id)->effects.size(), 2U);
+
+    ASSERT_TRUE(session
+                    .apply(make_set_track_effect_param(grade.id, brightness.id,
+                                                       "brightness", 0.75F))
+                    .ok());
+    EXPECT_FLOAT_EQ(session.snapshot()
+                        ->find_track(grade.id)
+                        ->effects[0]
+                        .params.evaluate_number("brightness", 0),
+                    0.75F);
+    ASSERT_TRUE(session.undo().ok());
+    EXPECT_FLOAT_EQ(session.snapshot()
+                        ->find_track(grade.id)
+                        ->effects[0]
+                        .params.evaluate_number("brightness", 0),
+                    0.25F);
+    ASSERT_TRUE(session.redo().ok());
+
+    ASSERT_TRUE(session
+                    .apply(make_set_track_effect_keyframe(
+                        grade.id, brightness.id, "brightness",
+                        {Keyframe{0, 0.0F, InterpType::Linear},
+                         Keyframe{20, 1.0F, InterpType::Linear}}))
+                    .ok());
+    EXPECT_TRUE(session.snapshot()
+                    ->find_track(grade.id)
+                    ->effects[0]
+                    .params.is_animated("brightness"));
+    const auto animated_param = session.apply(
+        make_set_track_effect_param(grade.id, brightness.id, "brightness", 0.5F));
+    EXPECT_FALSE(animated_param.ok());
+    EXPECT_EQ(animated_param.code(), base::ErrorCode::kInvalidArgument);
+    ASSERT_TRUE(session.undo().ok());
+    EXPECT_FALSE(session.snapshot()
+                     ->find_track(grade.id)
+                     ->effects[0]
+                     .params.is_animated("brightness"));
+    ASSERT_TRUE(session.redo().ok());
+
+    ASSERT_TRUE(session
+                    .apply(make_set_track_effect_active_range(grade.id, brightness.id,
+                                                              FrameRange{0, 5}))
+                    .ok());
+    EXPECT_EQ(session.snapshot()->find_track(grade.id)->effects[0].active_range,
+              (FrameRange{0, 5}));
+    ASSERT_TRUE(session.undo().ok());
+    EXPECT_EQ(session.snapshot()->find_track(grade.id)->effects[0].active_range,
+              (FrameRange{0, 0}));
+    ASSERT_TRUE(session.redo().ok());
+
+    ASSERT_TRUE(session
+                    .apply(make_remove_track_effect_keyframe(grade.id, brightness.id,
+                                                             "brightness"))
+                    .ok());
+    EXPECT_FALSE(session.snapshot()
+                     ->find_track(grade.id)
+                     ->effects[0]
+                     .params.is_animated("brightness"));
+    ASSERT_TRUE(session.undo().ok());
+    EXPECT_TRUE(session.snapshot()
+                    ->find_track(grade.id)
+                    ->effects[0]
+                    .params.is_animated("brightness"));
+
+    ASSERT_TRUE(session.apply(make_remove_track_effect(grade.id, invert.id)).ok());
+    ASSERT_EQ(session.snapshot()->find_track(grade.id)->effects.size(), 1U);
+    const auto remove_last = session.apply(make_remove_track_effect(grade.id, brightness.id));
+    EXPECT_FALSE(remove_last.ok());
+    EXPECT_EQ(remove_last.code(), base::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(session.snapshot()->find_track(grade.id)->effects.size(), 1U);
+}
+
 TEST(EditSessionTest, NewEditAfterUndoClearsRedo) {
     Timeline initial;
     initial.project_frame_rate = Rational{30, 1};
