@@ -140,34 +140,11 @@ struct DemoController::Impl {
         insert.timeline_range = FrameRange{0, asset.duration};
         insert.source_range = FrameRange{0, asset.duration};
         insert.name = asset.name;
+        insert.link_audio = true;
         auto inserted = session->edit().submit(insert);
         if (!inserted.ok()) {
             fail(inserted.status().message());
             return;
-        }
-
-        if (asset.sample_rate > 0) {
-            auto audio_track =
-                session->edit().submit(AddTrackCommand{TrackKind::Audio, 0, "A1"});
-            if (!audio_track.ok()) {
-                fail(audio_track.status().message());
-                return;
-            }
-            if (audio_track.value().affected.empty()) {
-                fail("audio track command returned no affected track");
-                return;
-            }
-            InsertClipCommand audio_insert;
-            audio_insert.track = audio_track.value().affected.front();
-            audio_insert.media = asset.id;
-            audio_insert.timeline_range = FrameRange{0, asset.duration};
-            audio_insert.source_range = FrameRange{0, asset.duration};
-            audio_insert.name = asset.name + " Audio";
-            auto audio_inserted = session->edit().submit(audio_insert);
-            if (!audio_inserted.ok()) {
-                fail(audio_inserted.status().message());
-                return;
-            }
         }
 
         auto snapshot = session->timeline().snapshot();
@@ -317,6 +294,13 @@ bool DemoController::loop() const noexcept {
 }
 std::optional<PipelineSnapshot> DemoController::pipeline_snapshot() const {
     return impl_ ? impl_->pipeline_snapshot : std::nullopt;
+}
+base::Result<TimelineSnapshot> DemoController::timeline_snapshot() const {
+    if (!impl_ || !impl_->session) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "demo session is not available");
+    }
+    return impl_->session->timeline().snapshot();
 }
 
 base::Status DemoController::toggle_playback() {

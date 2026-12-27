@@ -38,6 +38,7 @@ public:
     [[nodiscard]] bool playing() const noexcept;
     [[nodiscard]] bool loop() const noexcept;
     [[nodiscard]] std::optional<PipelineSnapshot> pipeline_snapshot() const;
+    [[nodiscard]] base::Result<TimelineSnapshot> timeline_snapshot() const;
 
     base::Status toggle_playback();
     base::Status play();
