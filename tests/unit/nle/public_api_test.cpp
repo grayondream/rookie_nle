@@ -2746,6 +2746,29 @@ TEST(PublicApiTest, CopiesClipWithNewIdsEffectsTransitionsAndLinkedAudio) {
         find_track_snapshot(partial_snapshot.value(), audio_track_v2);
     ASSERT_NE(v2_audio_after_partial, nullptr);
     EXPECT_EQ(v2_audio_after_partial->clips.size(), 1U);
+
+    CopyClipCommand linked_plain_command{sample.video_clip, v2, 100, false, false, true};
+    auto linked_plain_copied = session->edit().submit(linked_plain_command);
+    ASSERT_TRUE(linked_plain_copied.ok()) << linked_plain_copied.status().message();
+    ASSERT_EQ(linked_plain_copied.value().affected.size(), 2U);
+    const ClipId linked_plain_video = linked_plain_copied.value().affected[0];
+    const ClipId linked_plain_audio = linked_plain_copied.value().affected[1];
+    auto linked_plain_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(linked_plain_snapshot.ok());
+    const ClipSnapshot* linked_plain_video_clip =
+        find_clip_snapshot(linked_plain_snapshot.value(), linked_plain_video);
+    ASSERT_NE(linked_plain_video_clip, nullptr);
+    EXPECT_EQ(linked_plain_video_clip->track_id, v2);
+    EXPECT_EQ(linked_plain_video_clip->timeline_range, (FrameRange{100, 10}));
+    EXPECT_TRUE(linked_plain_video_clip->effects.empty());
+    EXPECT_TRUE(linked_plain_video_clip->transitions.empty());
+    const ClipSnapshot* linked_plain_audio_clip =
+        find_clip_snapshot(linked_plain_snapshot.value(), linked_plain_audio);
+    ASSERT_NE(linked_plain_audio_clip, nullptr);
+    EXPECT_EQ(linked_plain_audio_clip->track_id, audio_track_v2);
+    EXPECT_EQ(linked_plain_audio_clip->timeline_range, (FrameRange{100, 10}));
+    EXPECT_TRUE(linked_plain_audio_clip->effects.empty());
+    EXPECT_TRUE(linked_plain_audio_clip->transitions.empty());
 }
 
 TEST(PublicApiTest, SplitsAndMovesClipWithLinkedAudioAtomically) {

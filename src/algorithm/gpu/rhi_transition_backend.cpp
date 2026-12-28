@@ -69,10 +69,14 @@ base::Status RhiTransitionRendererBackend::render(const TransitionRequest& reque
         return base::Status::success();
     }
     if (previous.desc.format != PixelFormat::RGBA8Unorm ||
-        !previous.desc.resolution.valid()) {
+        !previous.desc.resolution.valid() ||
+        next.desc.format != PixelFormat::RGBA8Unorm ||
+        !next.desc.resolution.valid() ||
+        next.desc.resolution != previous.desc.resolution) {
         return base::Status::error(
             base::ErrorCode::kNotSupported,
-            "RHI transition renderer requires a valid RGBA8 input description");
+            "RHI transition renderer requires valid matching RGBA8 input "
+            "descriptions");
     }
     TransitionOp op = TransitionOp::CrossDissolve;
     if (!map_transition_kind(request.kind, op)) {

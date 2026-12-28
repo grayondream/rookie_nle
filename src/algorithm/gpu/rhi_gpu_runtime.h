@@ -58,5 +58,7 @@ private:
 [[nodiscard]] std::string gpu_runtime_unavailable_reason();
 [[nodiscard]] base::Result<std::string> resolve_gpu_shader_path(
     const std::string& shader_name);
+[[nodiscard]] base::Result<std::string> resolve_gpu_shader_in_directories(
+    const std::string& shader_name, const std::vector<std::string>& directories);
 
 }  // namespace rookie::nle

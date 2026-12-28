@@ -5,12 +5,18 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__unix__) || defined(__APPLE__)
 #include <dlfcn.h>
 #endif
 
@@ -60,6 +66,36 @@ bool gpu_disabled_by_env() {
     return !text.empty() && text != "0";
 }
 
+std::optional<std::filesystem::path> library_directory() {
+    static const char library_anchor = 0;
+#if defined(_WIN32)
+    HMODULE module = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           &library_anchor, &module) == 0 ||
+        module == nullptr) {
+        return std::nullopt;
+    }
+    std::vector<char> buffer(MAX_PATH);
+    const DWORD length =
+        GetModuleFileNameA(module, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (length == 0 || static_cast<std::size_t>(length) >= buffer.size()) {
+        return std::nullopt;
+    }
+    return std::filesystem::path(std::string(buffer.data(), length)).parent_path();
+#elif defined(__unix__) || defined(__APPLE__)
+    Dl_info info{};
+    if (dladdr(&library_anchor, &info) != 0 && info.dli_fname != nullptr) {
+        return std::filesystem::path(info.dli_fname).parent_path();
+    }
+    (void)library_anchor;
+    return std::nullopt;
+#else
+    (void)library_anchor;
+    return std::nullopt;
+#endif
+}
+
 struct ShaderSpec {
     const char* name;
     std::uint32_t push_constant_size;
@@ -87,6 +123,35 @@ struct ScopedRhiResource {
 
 }  // namespace
 
+base::Result<std::string> resolve_gpu_shader_in_directories(
+    const std::string& shader_name, const std::vector<std::string>& directories) {
+    if (shader_name.empty()) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "shader name is empty");
+    }
+    std::vector<std::string> tried;
+    tried.reserve(directories.size());
+    for (const std::string& directory : directories) {
+        const std::filesystem::path candidate =
+            std::filesystem::path(directory) / shader_name;
+        if (regular_file(candidate)) {
+            return normalized_path(candidate);
+        }
+        tried.push_back(candidate.string());
+    }
+    std::string message = "shader '" + shader_name + "' was not found";
+    if (!tried.empty()) {
+        message += "; tried: ";
+        for (std::size_t index = 0; index < tried.size(); ++index) {
+            if (index != 0) {
+                message += ", ";
+            }
+            message += tried[index];
+        }
+    }
+    return base::Status::error(base::ErrorCode::kNotFound, message);
+}
+
 base::Result<std::string> resolve_gpu_shader_path(const std::string& shader_name) {
     if (shader_name.empty()) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
@@ -104,41 +169,15 @@ base::Result<std::string> resolve_gpu_shader_path(const std::string& shader_name
             "shader '{}' was not found in ROOKIE_NLE_SHADER_DIR '{}'", shader_name,
             env_dir);
     }
-    std::vector<std::string> tried;
-#if defined(__unix__) || defined(__APPLE__)
-    static const char library_anchor = 0;
-    Dl_info info{};
-    if (dladdr(&library_anchor, &info) != 0 && info.dli_fname != nullptr) {
-        const std::filesystem::path library_dir =
-            std::filesystem::path(info.dli_fname).parent_path();
-        const std::filesystem::path candidate = library_dir / "shaders" / shader_name;
-        if (regular_file(candidate)) {
-            return normalized_path(candidate);
-        }
-        tried.push_back(candidate.string());
+    std::vector<std::string> directories;
+    if (const std::optional<std::filesystem::path> library_dir = library_directory();
+        library_dir.has_value()) {
+        directories.push_back((*library_dir / "shaders").string());
     }
-#endif
 #ifdef ROOKIE_NLE_SHADER_DIR
-    {
-        const std::filesystem::path candidate =
-            std::filesystem::path(ROOKIE_NLE_SHADER_DIR) / shader_name;
-        if (regular_file(candidate)) {
-            return normalized_path(candidate);
-        }
-        tried.push_back(candidate.string());
-    }
+    directories.emplace_back(ROOKIE_NLE_SHADER_DIR);
 #endif
-    std::string message = "shader '" + shader_name + "' was not found";
-    if (!tried.empty()) {
-        message += "; tried: ";
-        for (std::size_t index = 0; index < tried.size(); ++index) {
-            if (index != 0) {
-                message += ", ";
-            }
-            message += tried[index];
-        }
-    }
-    return base::Status::error(base::ErrorCode::kNotFound, message);
+    return resolve_gpu_shader_in_directories(shader_name, directories);
 }
 
 struct RhiGpuRuntime::Impl {

@@ -76,6 +76,12 @@ base::Result<ImageEffect> ImageEffect::create(EffectType type, AlgorithmBackendK
         if (!runtime.ok()) {
             return runtime.status();
         }
+        const base::Status shader =
+            runtime.value()->ensure_shader("image_effect.hlsl",
+                                           kRhiImageEffectPushConstantBytes);
+        if (!shader.ok()) {
+            return shader;
+        }
     }
     ImageEffectBackendFactory factory;
     {

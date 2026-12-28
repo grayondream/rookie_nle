@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -221,6 +222,9 @@ TEST(AlgorithmCapabilityTest, MotionTrackerProvidesSamplesThroughCapability) {
 }
 
 TEST(AlgorithmCapabilityTest, StickerRendererBlendsOverlayAndStickerNodeUsesIt) {
+    if (!gpu_runtime_available()) {
+        GTEST_SKIP() << "GPU runtime is unavailable";
+    }
     const FrameData input = solid_frame({8, 8}, 0, 0, 0);
     StickerRenderer renderer;
     auto created = StickerRenderer::create();
@@ -365,13 +369,57 @@ FrameData quad_frame() {
     return frame;
 }
 
-TEST(AlgorithmCapabilityTest, ForcedGpuImageEffectsRejectCpuFallback) {
-    const char* previous = std::getenv("ROOKIE_NLE_DISABLE_GPU");
-    std::optional<std::string> saved_previous;
-    if (previous != nullptr) {
-        saved_previous = previous;
+TEST(AlgorithmCapabilityTest, ResolvesGpuShaderInCandidateDirectories) {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("rookie_nle_shader_paths_" + generate_uuid_v7().to_string());
+    const std::filesystem::path first = root / "first";
+    const std::filesystem::path second = root / "second";
+    std::filesystem::create_directories(first);
+    std::filesystem::create_directories(second);
+    {
+        std::ofstream stream(first / "probe.hlsl");
+        stream << "// probe\n";
     }
-    ASSERT_EQ(setenv("ROOKIE_NLE_DISABLE_GPU", "1", 1), 0);
+    auto found = resolve_gpu_shader_in_directories(
+        "probe.hlsl", {first.string(), (root / "missing").string(), second.string()});
+    ASSERT_TRUE(found.ok()) << found.status().message();
+    EXPECT_EQ(std::filesystem::path(found.value()),
+              std::filesystem::absolute(first / "probe.hlsl").lexically_normal());
+
+    auto missing = resolve_gpu_shader_in_directories("absent.hlsl",
+                                                     {first.string(), second.string()});
+    ASSERT_FALSE(missing.ok());
+    EXPECT_EQ(missing.status().code(), base::ErrorCode::kNotFound);
+    const std::string message = missing.status().message();
+    const std::string first_tried = (first / "absent.hlsl").string();
+    const std::string second_tried = (second / "absent.hlsl").string();
+    EXPECT_NE(message.find(first_tried), std::string::npos);
+    EXPECT_NE(message.find(second_tried), std::string::npos);
+    EXPECT_LT(message.find(first_tried), message.find(second_tried));
+
+    const auto empty_name = resolve_gpu_shader_in_directories("", {first.string()});
+    ASSERT_FALSE(empty_name.ok());
+    EXPECT_EQ(empty_name.status().code(), base::ErrorCode::kInvalidArgument);
+
+    ScopedEnvironmentVariable shader_env("ROOKIE_NLE_SHADER_DIR");
+    ASSERT_TRUE(shader_env.set(first.string().c_str()));
+    auto env_found = resolve_gpu_shader_path("probe.hlsl");
+    ASSERT_TRUE(env_found.ok()) << env_found.status().message();
+    EXPECT_EQ(std::filesystem::path(env_found.value()),
+              std::filesystem::absolute(first / "probe.hlsl").lexically_normal());
+    auto env_missing = resolve_gpu_shader_path("absent.hlsl");
+    ASSERT_FALSE(env_missing.ok());
+    EXPECT_EQ(env_missing.status().code(), base::ErrorCode::kNotFound);
+    ASSERT_TRUE(shader_env.restore());
+
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+}
+
+TEST(AlgorithmCapabilityTest, ForcedGpuImageEffectsRejectCpuFallback) {
+    ScopedEnvironmentVariable gpu_env("ROOKIE_NLE_DISABLE_GPU");
+    ASSERT_TRUE(gpu_env.set("1"));
 
     const auto grayscale = ImageEffect::create(EffectType::Grayscale);
     EXPECT_FALSE(grayscale.ok());
@@ -412,12 +460,10 @@ TEST(AlgorithmCapabilityTest, ForcedGpuImageEffectsRejectCpuFallback) {
         }
     }
 
-    if (saved_previous.has_value()) {
-        ASSERT_EQ(setenv("ROOKIE_NLE_DISABLE_GPU", saved_previous->c_str(), 1), 0);
-    } else {
-        ASSERT_EQ(unsetenv("ROOKIE_NLE_DISABLE_GPU"), 0);
+    ASSERT_TRUE(gpu_env.restore());
+    if (!gpu_runtime_available()) {
+        GTEST_SKIP() << "GPU runtime is unavailable";
     }
-    ASSERT_TRUE(gpu_runtime_available());
     auto restored = ImageEffect::create(EffectType::Brightness);
     ASSERT_TRUE(restored.ok()) << restored.status().message();
     EXPECT_EQ(restored.value().backend_kind(), AlgorithmBackendKind::GPU);
@@ -431,6 +477,24 @@ TEST(AlgorithmCapabilityTest, ForcedGpuImageEffectsRejectCpuFallback) {
             EXPECT_TRUE(descriptor.available);
         }
     }
+
+    ScopedEnvironmentVariable shader_env("ROOKIE_NLE_SHADER_DIR");
+    ASSERT_TRUE(shader_env.set("/nonexistent/rookie_nle_task2_shaders"));
+    EXPECT_FALSE(has_image_effect_backend(EffectType::Grayscale));
+    EXPECT_FALSE(has_image_effect_backend(EffectType::Grayscale,
+                                          AlgorithmBackendKind::GPU));
+    const auto missing_shader = ImageEffect::create(EffectType::Brightness);
+    ASSERT_FALSE(missing_shader.ok());
+    EXPECT_EQ(missing_shader.status().code(), base::ErrorCode::kNotSupported);
+    const auto missing_shader_gpu =
+        ImageEffect::create(EffectType::Grayscale, AlgorithmBackendKind::GPU);
+    ASSERT_FALSE(missing_shader_gpu.ok());
+    EXPECT_EQ(missing_shader_gpu.status().code(), base::ErrorCode::kNotSupported);
+    ASSERT_TRUE(shader_env.restore());
+    EXPECT_TRUE(has_image_effect_backend(EffectType::Grayscale));
+    const auto restored_after_shader = ImageEffect::create(EffectType::Brightness);
+    ASSERT_TRUE(restored_after_shader.ok());
+    EXPECT_EQ(restored_after_shader.value().backend_kind(), AlgorithmBackendKind::GPU);
 }
 
 TEST(AlgorithmCapabilityTest, GpuImageEffectsProduceExpectedPixels) {
@@ -910,6 +974,33 @@ TEST(AlgorithmCapabilityTest, ForcedGpuCompositorTransitionSticker) {
     EXPECT_FALSE(missing_status.ok());
     EXPECT_EQ(missing_status.code(), base::ErrorCode::kInvalidArgument);
 
+    FrameData next_wrong_format = next;
+    next_wrong_format.desc.format = PixelFormat::YUV420P;
+    const base::Status next_wrong_format_status =
+        gpu_transition.value().render(
+            TransitionRequest{&previous, &next_wrong_format, TransKind::CrossDissolve, 0.5F},
+            missing_out);
+    EXPECT_FALSE(next_wrong_format_status.ok());
+    EXPECT_EQ(next_wrong_format_status.code(), base::ErrorCode::kNotSupported);
+    FrameData next_bad_resolution = next;
+    next_bad_resolution.desc.resolution = Resolution{0, 0};
+    const base::Status next_bad_resolution_status =
+        gpu_transition.value().render(
+            TransitionRequest{&previous, &next_bad_resolution, TransKind::CrossDissolve,
+                              0.5F},
+            missing_out);
+    EXPECT_FALSE(next_bad_resolution_status.ok());
+    EXPECT_EQ(next_bad_resolution_status.code(), base::ErrorCode::kNotSupported);
+    FrameData mismatched_next = next;
+    mismatched_next.desc.resolution = Resolution{2, 2};
+    mismatched_next.bytes.resize(2U * 2U * 4U);
+    const base::Status mismatched_next_status =
+        gpu_transition.value().render(
+            TransitionRequest{&previous, &mismatched_next, TransKind::CrossDissolve, 0.5F},
+            missing_out);
+    EXPECT_FALSE(mismatched_next_status.ok());
+    EXPECT_EQ(mismatched_next_status.code(), base::ErrorCode::kNotSupported);
+
     const FrameData black = solid_frame({8, 8}, 0, 0, 0);
     auto expect_sticker_matches = [&](const FrameData& input,
                                       const StickerParams& params) -> FrameData {
@@ -1015,6 +1106,10 @@ TEST(AlgorithmCapabilityTest, ForcedGpuCompositorTransitionSticker) {
     const auto missing_shader_sticker = StickerRenderer::create();
     ASSERT_FALSE(missing_shader_sticker.ok());
     EXPECT_EQ(missing_shader_sticker.status().code(),
+              base::ErrorCode::kNotSupported);
+    const auto missing_shader_effect = ImageEffect::create(EffectType::Brightness);
+    ASSERT_FALSE(missing_shader_effect.ok());
+    EXPECT_EQ(missing_shader_effect.status().code(),
               base::ErrorCode::kNotSupported);
     ASSERT_TRUE(shader_env.restore());
     EXPECT_TRUE(has_compositor_backend());
