@@ -5,6 +5,8 @@
 #include <utility>
 
 #include "algorithm/cpu_image_effect.h"
+#include "algorithm/gpu/rhi_gpu_runtime.h"
+#include "algorithm/gpu/rhi_image_effect_backend.h"
 
 namespace rookie::nle {
 namespace {
@@ -28,7 +30,7 @@ std::once_flag& builtin_once() {
 }
 
 AlgorithmBackendKind resolve_kind(AlgorithmBackendKind kind) {
-    return kind == AlgorithmBackendKind::Auto ? AlgorithmBackendKind::CPU : kind;
+    return kind == AlgorithmBackendKind::Auto ? AlgorithmBackendKind::GPU : kind;
 }
 
 void ensure_builtin_backends() {
@@ -40,6 +42,16 @@ void ensure_builtin_backends() {
             factories()[RegistryKey{type, AlgorithmBackendKind::CPU}] = [type]() {
                 return std::unique_ptr<ImageEffectBackend>(
                     std::make_unique<CPUImageEffectBackend>(type));
+            };
+        }
+        for (const EffectType type :
+             {EffectType::Blur, EffectType::Brightness, EffectType::Contrast,
+              EffectType::Saturation, EffectType::Invert, EffectType::ColorConvert,
+              EffectType::Scale, EffectType::Rotate, EffectType::Grayscale,
+              EffectType::Starlight}) {
+            factories()[RegistryKey{type, AlgorithmBackendKind::GPU}] = [type]() {
+                return std::unique_ptr<ImageEffectBackend>(
+                    std::make_unique<RhiImageEffectBackend>(type));
             };
         }
     });
@@ -59,6 +71,12 @@ ImageEffect::ImageEffect(std::unique_ptr<ImageEffectBackend> backend, EffectType
 base::Result<ImageEffect> ImageEffect::create(EffectType type, AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU) {
+        auto runtime = gpu_runtime();
+        if (!runtime.ok()) {
+            return runtime.status();
+        }
+    }
     ImageEffectBackendFactory factory;
     {
         const std::lock_guard<std::mutex> lock(registry_mutex());
@@ -120,6 +138,9 @@ void unregister_image_effect_backend(EffectType type, AlgorithmBackendKind kind)
 bool has_image_effect_backend(EffectType type, AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU && !gpu_runtime_available()) {
+        return false;
+    }
     const std::lock_guard<std::mutex> lock(registry_mutex());
     return factories().contains(RegistryKey{type, resolved});
 }

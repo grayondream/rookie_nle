@@ -11,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "algorithm/image_effect.h"
 #include "media/video_encoder.h"
 #include "nle/nle.h"
 
@@ -120,52 +119,6 @@ bool wait_until(NleSession& session, Predicate predicate,
     session.events().poll_job_events();
     return predicate();
 }
-
-class TestEffectBackend final : public ImageEffectBackend {
-public:
-    std::string_view type_name() const noexcept override {
-        return "test-image-effect";
-    }
-    base::Status apply(const ImageEffectRequest& request, FrameData& output) override {
-        if (request.input == nullptr) {
-            return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                       "effect input is missing");
-        }
-        output = *request.input;
-        return base::Status::success();
-    }
-};
-
-class TemporaryEffectBackends {
-public:
-    explicit TemporaryEffectBackends(std::vector<EffectType> types) {
-        for (const EffectType type : types) {
-            for (const AlgorithmBackendKind kind :
-                 {AlgorithmBackendKind::CPU, AlgorithmBackendKind::GPU}) {
-                if (has_image_effect_backend(type, kind)) {
-                    continue;
-                }
-                const base::Status status = register_image_effect_backend(
-                    type, kind, []() -> std::unique_ptr<ImageEffectBackend> {
-                        return std::make_unique<TestEffectBackend>();
-                    });
-                if (status.ok()) {
-                    registered_.push_back({type, kind});
-                }
-            }
-        }
-    }
-    ~TemporaryEffectBackends() {
-        for (const auto& [type, kind] : registered_) {
-            unregister_image_effect_backend(type, kind);
-        }
-    }
-    TemporaryEffectBackends(const TemporaryEffectBackends&) = delete;
-    TemporaryEffectBackends& operator=(const TemporaryEffectBackends&) = delete;
-
-private:
-    std::vector<std::pair<EffectType, AlgorithmBackendKind>> registered_{};
-};
 
 std::unique_ptr<NleSession> open_empty_session() {
     SessionOptions options;
@@ -421,9 +374,6 @@ TEST(PublicApiTest, NewEffectCatalogAndParamsValidate) {
     write_dummy_file(media_path, "dummy-media-bytes");
     auto session = open_empty_session();
     ASSERT_NE(session, nullptr);
-    TemporaryEffectBackends test_backends(
-        {EffectType::Scale, EffectType::Rotate, EffectType::Grayscale,
-         EffectType::Starlight});
     const MediaId media_id = import_dummy_media(*session, media_path);
     auto v1_result =
         session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"});

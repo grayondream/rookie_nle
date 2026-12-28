@@ -59,6 +59,8 @@ if has_config("with_fuzztest") then
         set_default(false)
 end
 
+local shader_source_dir = path.join(os.projectdir(), "src/algorithm/gpu/shaders")
+
 target("rookie_nle")
     set_kind("shared")
     add_deps("rookie_base", "rookie_rhi")
@@ -69,6 +71,7 @@ target("rookie_nle")
     add_includedirs("src", {public = true})
     add_packages("spdlog", "magic_enum", "ffmpeg")
     add_cxflags("-fPIC")
+    add_defines(format('ROOKIE_NLE_SHADER_DIR="%s"', shader_source_dir))
     add_files("src/**.cpp")
     -- Install only the application-level public API and stable public value types.
     -- Internal engine headers (graph/schedule/persist/codec backends/operations) are not installed.
@@ -107,6 +110,11 @@ target("rookie_nle")
                 ROOKIE_NLE_INCLUDE_ROOT = target:includedir(),
             },
         })
+        local shader_dstdir = path.join(target:libdir(), "shaders")
+        os.mkdir(shader_dstdir)
+        for _, shader in ipairs(os.files(path.join(shader_source_dir, "*.hlsl"))) do
+            os.cp(shader, shader_dstdir)
+        end
         local srcdir = path.directory(target:targetfile())
         local dstdir = target:libdir()
         os.mkdir(dstdir)
