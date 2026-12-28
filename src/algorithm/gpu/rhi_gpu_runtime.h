@@ -4,12 +4,21 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "error/result.h"
 
 namespace rookie::nle {
 
 inline constexpr std::uint32_t kRhiImageEffectPushConstantBytes = 80;
+inline constexpr std::uint32_t kRhiCompositorPushConstantBytes = 16;
+inline constexpr std::uint32_t kRhiTransitionPushConstantBytes = 16;
+inline constexpr std::uint32_t kRhiStickerPushConstantBytes = 48;
+
+struct RhiBufferView {
+    const std::uint8_t* data{nullptr};
+    std::size_t size{0};
+};
 
 struct RhiComputeRequest {
     std::string shader_name{};
@@ -17,6 +26,7 @@ struct RhiComputeRequest {
     const void* push_constants{nullptr};
     const std::uint8_t* input{nullptr};
     std::size_t input_size{0};
+    std::vector<RhiBufferView> inputs{};
     std::uint8_t* output{nullptr};
     std::size_t output_size{0};
     std::uint32_t group_count_x{1};
@@ -31,6 +41,8 @@ public:
     ~RhiGpuRuntime();
 
     [[nodiscard]] base::Status dispatch(const RhiComputeRequest& request);
+    [[nodiscard]] base::Status ensure_shader(const std::string& shader_name,
+                                             std::uint32_t push_constant_size);
     [[nodiscard]] const std::string& device_name() const noexcept;
 
 private:

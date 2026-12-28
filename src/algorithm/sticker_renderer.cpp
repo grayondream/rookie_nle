@@ -5,6 +5,8 @@
 #include <utility>
 
 #include "algorithm/cpu_sticker_renderer.h"
+#include "algorithm/gpu/rhi_gpu_runtime.h"
+#include "algorithm/gpu/rhi_sticker_backend.h"
 
 namespace rookie::nle {
 namespace {
@@ -27,7 +29,7 @@ std::once_flag& builtin_once() {
 }
 
 AlgorithmBackendKind resolve_kind(AlgorithmBackendKind kind) {
-    return kind == AlgorithmBackendKind::Auto ? AlgorithmBackendKind::CPU : kind;
+    return kind == AlgorithmBackendKind::Auto ? AlgorithmBackendKind::GPU : kind;
 }
 
 void ensure_builtin_backends() {
@@ -36,6 +38,10 @@ void ensure_builtin_backends() {
         factories().try_emplace(
             AlgorithmBackendKind::CPU, []() -> std::unique_ptr<StickerRendererBackend> {
                 return std::make_unique<CPUStickerRendererBackend>();
+            });
+        factories().try_emplace(
+            AlgorithmBackendKind::GPU, []() -> std::unique_ptr<StickerRendererBackend> {
+                return std::make_unique<RhiStickerRendererBackend>();
             });
     });
 }
@@ -53,6 +59,17 @@ StickerRenderer::StickerRenderer(std::unique_ptr<StickerRendererBackend> backend
 base::Result<StickerRenderer> StickerRenderer::create(AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU) {
+        auto runtime = gpu_runtime();
+        if (!runtime.ok()) {
+            return runtime.status();
+        }
+        const base::Status shader = runtime.value()->ensure_shader(
+            "sticker.hlsl", kRhiStickerPushConstantBytes);
+        if (!shader.ok()) {
+            return shader;
+        }
+    }
     StickerRendererBackendFactory factory;
     {
         const std::lock_guard<std::mutex> lock(registry_mutex());
@@ -111,6 +128,9 @@ void unregister_sticker_renderer_backend(AlgorithmBackendKind kind) noexcept {
 bool has_sticker_renderer_backend(AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU && !gpu_runtime_available()) {
+        return false;
+    }
     const std::lock_guard<std::mutex> lock(registry_mutex());
     return factories().contains(resolved);
 }

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <utility>
 
+#include "algorithm/compositor.h"
 #include "algorithm/gpu/rhi_gpu_runtime.h"
+#include "algorithm/sticker_renderer.h"
 #include "media/audio_codec_backend.h"
 #include "media/media_validation.h"
 #include "media/video_codec_backend.h"
@@ -440,7 +442,9 @@ Capabilities NleSessionImpl::capabilities() const {
     }
     result.audio_playback = has_audio_decoder_backend(AudioCodecBackendKind::FFmpeg);
     result.audio_export = false;
-    result.gpu_preview = gpu_runtime_available();
+    result.gpu_preview = gpu_runtime_available() && has_compositor_backend() &&
+                         has_transition_renderer_backend() &&
+                         has_sticker_renderer_backend();
     result.ai_effects = false;
     return result;
 }

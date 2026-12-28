@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "algorithm/algorithm_registry.h"
 #include "algorithm/compositor.h"
@@ -69,6 +70,39 @@ NodeRunResult run_node(INode& node, const FrameData& input) {
     }
     return result;
 }
+
+class ScopedEnvironmentVariable {
+public:
+    explicit ScopedEnvironmentVariable(const char* name) : name_(name) {
+        const char* current = std::getenv(name_);
+        if (current != nullptr) {
+            saved_ = std::string(current);
+        }
+    }
+    ~ScopedEnvironmentVariable() { (void)restore(); }
+    ScopedEnvironmentVariable(const ScopedEnvironmentVariable&) = delete;
+    ScopedEnvironmentVariable& operator=(const ScopedEnvironmentVariable&) = delete;
+
+    [[nodiscard]] bool set(const char* value) const {
+        return setenv(name_, value, 1) == 0;
+    }
+
+    [[nodiscard]] bool restore() {
+        if (restored_) {
+            return true;
+        }
+        restored_ = true;
+        if (saved_.has_value()) {
+            return setenv(name_, saved_->c_str(), 1) == 0;
+        }
+        return unsetenv(name_) == 0;
+    }
+
+private:
+    const char* name_;
+    std::optional<std::string> saved_;
+    bool restored_{false};
+};
 
 class CustomEffectBackend final : public ImageEffectBackend {
 public:
@@ -619,6 +653,424 @@ TEST(AlgorithmCapabilityTest, GpuImageEffectsProduceExpectedPixels) {
     if (!incomplete.ok()) {
         EXPECT_EQ(incomplete.status().code(), base::ErrorCode::kInvalidArgument);
     }
+}
+
+TEST(AlgorithmCapabilityTest, ForcedGpuCompositorTransitionSticker) {
+    ScopedEnvironmentVariable gpu_env("ROOKIE_NLE_DISABLE_GPU");
+    ASSERT_TRUE(gpu_env.set("1"));
+
+    const auto blocked_compositor = Compositor::create();
+    ASSERT_FALSE(blocked_compositor.ok());
+    EXPECT_EQ(blocked_compositor.status().code(), base::ErrorCode::kNotSupported);
+    const auto blocked_compositor_gpu = Compositor::create(AlgorithmBackendKind::GPU);
+    ASSERT_FALSE(blocked_compositor_gpu.ok());
+    EXPECT_EQ(blocked_compositor_gpu.status().code(), base::ErrorCode::kNotSupported);
+    const auto blocked_transition = TransitionRenderer::create();
+    ASSERT_FALSE(blocked_transition.ok());
+    EXPECT_EQ(blocked_transition.status().code(), base::ErrorCode::kNotSupported);
+    const auto blocked_transition_gpu =
+        TransitionRenderer::create(AlgorithmBackendKind::GPU);
+    ASSERT_FALSE(blocked_transition_gpu.ok());
+    EXPECT_EQ(blocked_transition_gpu.status().code(), base::ErrorCode::kNotSupported);
+    const auto blocked_sticker = StickerRenderer::create();
+    ASSERT_FALSE(blocked_sticker.ok());
+    EXPECT_EQ(blocked_sticker.status().code(), base::ErrorCode::kNotSupported);
+    const auto blocked_sticker_gpu = StickerRenderer::create(AlgorithmBackendKind::GPU);
+    ASSERT_FALSE(blocked_sticker_gpu.ok());
+    EXPECT_EQ(blocked_sticker_gpu.status().code(), base::ErrorCode::kNotSupported);
+
+    const auto cpu_compositor = Compositor::create(AlgorithmBackendKind::CPU);
+    ASSERT_TRUE(cpu_compositor.ok()) << cpu_compositor.status().message();
+    EXPECT_EQ(cpu_compositor.value().backend_kind(), AlgorithmBackendKind::CPU);
+    const auto cpu_transition =
+        TransitionRenderer::create(AlgorithmBackendKind::CPU);
+    ASSERT_TRUE(cpu_transition.ok()) << cpu_transition.status().message();
+    EXPECT_EQ(cpu_transition.value().backend_kind(), AlgorithmBackendKind::CPU);
+    const auto cpu_sticker = StickerRenderer::create(AlgorithmBackendKind::CPU);
+    ASSERT_TRUE(cpu_sticker.ok()) << cpu_sticker.status().message();
+    EXPECT_EQ(cpu_sticker.value().backend_kind(), AlgorithmBackendKind::CPU);
+
+    EXPECT_FALSE(has_compositor_backend());
+    EXPECT_FALSE(has_compositor_backend(AlgorithmBackendKind::GPU));
+    EXPECT_TRUE(has_compositor_backend(AlgorithmBackendKind::CPU));
+    EXPECT_FALSE(has_transition_renderer_backend());
+    EXPECT_FALSE(has_transition_renderer_backend(AlgorithmBackendKind::GPU));
+    EXPECT_TRUE(has_transition_renderer_backend(AlgorithmBackendKind::CPU));
+    EXPECT_FALSE(has_sticker_renderer_backend());
+    EXPECT_FALSE(has_sticker_renderer_backend(AlgorithmBackendKind::GPU));
+    EXPECT_TRUE(has_sticker_renderer_backend(AlgorithmBackendKind::CPU));
+    for (const TransitionDescriptor& descriptor : transition_catalog()) {
+        EXPECT_FALSE(descriptor.available);
+    }
+    for (const EffectDescriptor& descriptor : effect_catalog()) {
+        if (descriptor.type == EffectType::Sticker) {
+            EXPECT_FALSE(descriptor.available);
+        }
+    }
+
+    ASSERT_TRUE(gpu_env.restore());
+    if (!gpu_runtime_available()) {
+        GTEST_SKIP() << "GPU runtime is unavailable";
+    }
+
+    auto gpu_compositor = Compositor::create();
+    ASSERT_TRUE(gpu_compositor.ok()) << gpu_compositor.status().message();
+    EXPECT_EQ(gpu_compositor.value().backend_kind(), AlgorithmBackendKind::GPU);
+    auto gpu_transition = TransitionRenderer::create();
+    ASSERT_TRUE(gpu_transition.ok()) << gpu_transition.status().message();
+    EXPECT_EQ(gpu_transition.value().backend_kind(), AlgorithmBackendKind::GPU);
+    auto gpu_sticker = StickerRenderer::create();
+    ASSERT_TRUE(gpu_sticker.ok()) << gpu_sticker.status().message();
+    EXPECT_EQ(gpu_sticker.value().backend_kind(), AlgorithmBackendKind::GPU);
+    EXPECT_TRUE(has_compositor_backend());
+    EXPECT_TRUE(has_compositor_backend(AlgorithmBackendKind::GPU));
+    EXPECT_TRUE(has_compositor_backend(AlgorithmBackendKind::CPU));
+    EXPECT_TRUE(has_transition_renderer_backend());
+    EXPECT_TRUE(has_transition_renderer_backend(AlgorithmBackendKind::GPU));
+    EXPECT_TRUE(has_transition_renderer_backend(AlgorithmBackendKind::CPU));
+    EXPECT_TRUE(has_sticker_renderer_backend());
+    EXPECT_TRUE(has_sticker_renderer_backend(AlgorithmBackendKind::GPU));
+    EXPECT_TRUE(has_sticker_renderer_backend(AlgorithmBackendKind::CPU));
+    for (const TransitionDescriptor& descriptor : transition_catalog()) {
+        if (descriptor.kind != TransKind::Custom) {
+            EXPECT_TRUE(descriptor.available);
+        }
+    }
+
+    auto cpu_compositor_ref = Compositor::create(AlgorithmBackendKind::CPU);
+    ASSERT_TRUE(cpu_compositor_ref.ok());
+    auto cpu_transition_ref = TransitionRenderer::create(AlgorithmBackendKind::CPU);
+    ASSERT_TRUE(cpu_transition_ref.ok());
+    auto cpu_sticker_ref = StickerRenderer::create(AlgorithmBackendKind::CPU);
+    ASSERT_TRUE(cpu_sticker_ref.ok());
+
+    FrameData bottom = solid_frame({4, 4}, 10, 20, 30);
+    bottom.source_frame = 2;
+    FrameData top = solid_frame({4, 4}, 200, 100, 50);
+    top.source_frame = 7;
+    FrameData semi = solid_frame({4, 4}, 200, 100, 50, 0, 128);
+    FrameData transparent_top = top;
+    transparent_top.transparent = true;
+    FrameData empty_layer = solid_frame({4, 4}, 255, 255, 255, 0, 255);
+    empty_layer.transparent = true;
+    const PortDesc out_desc = bottom.desc;
+
+    auto expect_composite_matches =
+        [&](const std::vector<CompositorLayer>& layers) -> FrameData {
+        CompositorRequest request;
+        request.output_desc = out_desc;
+        request.layers = layers;
+        FrameData gpu_out;
+        FrameData cpu_out;
+        const base::Status cpu_status =
+            cpu_compositor_ref.value().composite(request, cpu_out);
+        if (!cpu_status.ok()) {
+            ADD_FAILURE() << cpu_status.message();
+            return FrameData{};
+        }
+        const base::Status gpu_status =
+            gpu_compositor.value().composite(request, gpu_out);
+        if (!gpu_status.ok()) {
+            ADD_FAILURE() << gpu_status.message();
+            return FrameData{};
+        }
+        EXPECT_EQ(gpu_out.desc, out_desc);
+        EXPECT_EQ(gpu_out.desc, cpu_out.desc);
+        EXPECT_EQ(gpu_out.bytes, cpu_out.bytes);
+        EXPECT_EQ(gpu_out.transparent, cpu_out.transparent);
+        EXPECT_EQ(gpu_out.source_frame, cpu_out.source_frame);
+        return gpu_out;
+    };
+
+    const FrameData empty_out = expect_composite_matches({});
+    EXPECT_TRUE(empty_out.transparent);
+    ASSERT_EQ(empty_out.bytes.size(), 4U * 4U * 4U);
+    EXPECT_TRUE(std::all_of(empty_out.bytes.begin(), empty_out.bytes.end(),
+                            [](std::uint8_t byte) { return byte == 0; }));
+    const FrameData null_out =
+        expect_composite_matches({CompositorLayer{nullptr, 1.0F}});
+    EXPECT_EQ(null_out.bytes, empty_out.bytes);
+    EXPECT_TRUE(null_out.transparent);
+
+    const FrameData single_out =
+        expect_composite_matches({CompositorLayer{&top, 1.0F}});
+    EXPECT_EQ(single_out.bytes, top.bytes);
+    const FrameData scaled_out =
+        expect_composite_matches({CompositorLayer{&top, 0.5F}});
+    EXPECT_EQ(scaled_out.bytes[0], 100U);
+    EXPECT_EQ(scaled_out.bytes[1], 50U);
+    EXPECT_EQ(scaled_out.bytes[2], 25U);
+    EXPECT_EQ(scaled_out.bytes[3], 127U);
+    EXPECT_FALSE(scaled_out.transparent);
+
+    const FrameData flagged_top_out =
+        expect_composite_matches({CompositorLayer{&transparent_top, 1.0F}});
+    EXPECT_EQ(flagged_top_out.bytes, top.bytes);
+    EXPECT_TRUE(flagged_top_out.transparent);
+    const FrameData flagged_black_out =
+        expect_composite_matches({CompositorLayer{&transparent_top, 0.5F}});
+    EXPECT_EQ(flagged_black_out.bytes, empty_out.bytes);
+    EXPECT_TRUE(flagged_black_out.transparent);
+
+    const FrameData normal_out = expect_composite_matches(
+        {CompositorLayer{&bottom, 1.0F}, CompositorLayer{&top, 0.5F}});
+    EXPECT_EQ(normal_out.bytes[0], 105U);
+    EXPECT_EQ(normal_out.bytes[1], 60U);
+    EXPECT_EQ(normal_out.bytes[2], 40U);
+    EXPECT_EQ(normal_out.bytes[3], 255U);
+    EXPECT_FALSE(normal_out.transparent);
+    expect_composite_matches(
+        {CompositorLayer{&bottom, 1.0F}, CompositorLayer{&top, 1.0F}});
+    expect_composite_matches(
+        {CompositorLayer{&bottom, 1.0F}, CompositorLayer{&semi, 1.0F}});
+    expect_composite_matches({CompositorLayer{&bottom, 1.0F},
+                              CompositorLayer{&transparent_top, 0.5F}});
+    expect_composite_matches({CompositorLayer{&transparent_top, 1.0F},
+                              CompositorLayer{&top, 1.0F}});
+    expect_composite_matches({CompositorLayer{&transparent_top, 0.5F},
+                              CompositorLayer{&top, 0.5F}});
+    expect_composite_matches({CompositorLayer{&transparent_top, 0.5F},
+                              CompositorLayer{&top, 1.0F}});
+    expect_composite_matches({CompositorLayer{&empty_layer, 1.0F},
+                              CompositorLayer{&bottom, 0.75F}});
+    expect_composite_matches({CompositorLayer{&bottom, 0.5F},
+                              CompositorLayer{&semi, 0.75F}});
+
+    FrameData previous = solid_frame({4, 4}, 200, 100, 50, 3);
+    FrameData next = solid_frame({4, 4}, 40, 20, 10, 9);
+    auto expect_transition_matches = [&](TransKind kind, float progress,
+                                         const FrameData& prev_frame,
+                                         const FrameData& next_frame) -> FrameData {
+        TransitionRequest request;
+        request.previous = &prev_frame;
+        request.next = &next_frame;
+        request.kind = kind;
+        request.progress = progress;
+        FrameData gpu_out;
+        FrameData cpu_out;
+        const base::Status cpu_status =
+            cpu_transition_ref.value().render(request, cpu_out);
+        if (!cpu_status.ok()) {
+            ADD_FAILURE() << cpu_status.message();
+            return FrameData{};
+        }
+        const base::Status gpu_status =
+            gpu_transition.value().render(request, gpu_out);
+        if (!gpu_status.ok()) {
+            ADD_FAILURE() << gpu_status.message();
+            return FrameData{};
+        }
+        EXPECT_EQ(gpu_out.desc, cpu_out.desc);
+        EXPECT_EQ(gpu_out.bytes, cpu_out.bytes);
+        EXPECT_EQ(gpu_out.transparent, cpu_out.transparent);
+        EXPECT_EQ(gpu_out.source_frame, cpu_out.source_frame);
+        return gpu_out;
+    };
+
+    expect_transition_matches(TransKind::CrossDissolve, 0.0F, previous, next);
+    expect_transition_matches(TransKind::CrossDissolve, 1.0F, previous, next);
+    expect_transition_matches(TransKind::CrossDissolve, -1.0F, previous, next);
+    expect_transition_matches(TransKind::CrossDissolve, 2.0F, previous, next);
+    expect_transition_matches(TransKind::CrossDissolve, 0.25F, previous, next);
+    expect_transition_matches(TransKind::Custom, 0.25F, previous, next);
+    const FrameData wipe_out =
+        expect_transition_matches(TransKind::Wipe, 0.5F, previous, next);
+    EXPECT_EQ(pixel_channel(wipe_out, 4, 0, 0, 0), 40U);
+    EXPECT_EQ(pixel_channel(wipe_out, 4, 1, 0, 0), 40U);
+    EXPECT_EQ(pixel_channel(wipe_out, 4, 2, 0, 0), 200U);
+    EXPECT_EQ(pixel_channel(wipe_out, 4, 3, 0, 0), 200U);
+    const FrameData dip_low =
+        expect_transition_matches(TransKind::DipToBlack, 0.25F, previous, next);
+    EXPECT_EQ(dip_low.bytes[0], 100U);
+    EXPECT_EQ(dip_low.bytes[1], 50U);
+    EXPECT_EQ(dip_low.bytes[2], 25U);
+    EXPECT_EQ(dip_low.bytes[3], 127U);
+    const FrameData dip_high =
+        expect_transition_matches(TransKind::DipToBlack, 0.75F, previous, next);
+    EXPECT_EQ(dip_high.bytes[0], 20U);
+    EXPECT_EQ(dip_high.bytes[1], 10U);
+    EXPECT_EQ(dip_high.bytes[2], 5U);
+    EXPECT_EQ(dip_high.bytes[3], 127U);
+    expect_transition_matches(TransKind::DipToBlack, 0.5F, previous, next);
+    FrameData previous_transparent = previous;
+    previous_transparent.transparent = true;
+    FrameData next_transparent = next;
+    next_transparent.transparent = true;
+    expect_transition_matches(TransKind::CrossDissolve, 0.5F, previous_transparent,
+                              next);
+    expect_transition_matches(TransKind::CrossDissolve, 0.5F, previous,
+                              next_transparent);
+    expect_transition_matches(TransKind::Wipe, 0.5F, previous_transparent,
+                              next_transparent);
+    TransitionRequest missing_transition;
+    missing_transition.next = &next;
+    FrameData missing_out;
+    const base::Status missing_status =
+        gpu_transition.value().render(missing_transition, missing_out);
+    EXPECT_FALSE(missing_status.ok());
+    EXPECT_EQ(missing_status.code(), base::ErrorCode::kInvalidArgument);
+
+    const FrameData black = solid_frame({8, 8}, 0, 0, 0);
+    auto expect_sticker_matches = [&](const FrameData& input,
+                                      const StickerParams& params) -> FrameData {
+        FrameData gpu_out;
+        FrameData cpu_out;
+        const base::Status cpu_status =
+            cpu_sticker_ref.value().render(input, params, cpu_out);
+        if (!cpu_status.ok()) {
+            ADD_FAILURE() << cpu_status.message();
+            return FrameData{};
+        }
+        const base::Status gpu_status =
+            gpu_sticker.value().render(input, params, gpu_out);
+        if (!gpu_status.ok()) {
+            ADD_FAILURE() << gpu_status.message();
+            return FrameData{};
+        }
+        EXPECT_EQ(gpu_out.desc, input.desc);
+        EXPECT_EQ(gpu_out.desc, cpu_out.desc);
+        EXPECT_EQ(gpu_out.bytes, cpu_out.bytes);
+        EXPECT_EQ(gpu_out.transparent, cpu_out.transparent);
+        return gpu_out;
+    };
+
+    StickerParams center;
+    center.x = 0.5F;
+    center.y = 0.5F;
+    center.scale = 0.5F;
+    center.opacity = 1.0F;
+    center.color = "#ff0000";
+    const FrameData center_out = expect_sticker_matches(black, center);
+    const std::size_t center_index = (4U * 8U + 4U) * 4U;
+    EXPECT_EQ(center_out.bytes[center_index], 255U);
+    EXPECT_EQ(center_out.bytes[center_index + 1], 0U);
+    EXPECT_EQ(center_out.bytes[center_index + 2], 0U);
+    EXPECT_EQ(center_out.bytes[center_index + 3], 255U);
+
+    const FrameData dark = solid_frame({8, 8}, 10, 20, 30, 0, 100);
+    StickerParams offset;
+    offset.x = 0.25F;
+    offset.y = 0.75F;
+    offset.scale = 0.3F;
+    offset.opacity = 0.5F;
+    offset.color = "#2040ff";
+    const FrameData offset_out = expect_sticker_matches(dark, offset);
+    const std::size_t offset_index = (4U * 8U + 2U) * 4U;
+    EXPECT_EQ(offset_out.bytes[offset_index + 2], 143U);
+    EXPECT_EQ(offset_out.bytes[offset_index + 3], 128U);
+
+    StickerParams clamped;
+    clamped.x = -1.0F;
+    clamped.y = 2.0F;
+    clamped.scale = 0.001F;
+    clamped.opacity = 2.0F;
+    clamped.color = "00ff00";
+    const FrameData clamped_out = expect_sticker_matches(black, clamped);
+    const std::size_t clamped_index = (7U * 8U) * 4U;
+    EXPECT_EQ(clamped_out.bytes[clamped_index], 0U);
+    EXPECT_EQ(clamped_out.bytes[clamped_index + 1], 255U);
+    EXPECT_EQ(clamped_out.bytes[clamped_index + 2], 0U);
+
+    StickerParams zero_opacity = center;
+    zero_opacity.opacity = 0.0F;
+    const FrameData zero_out = expect_sticker_matches(dark, zero_opacity);
+    EXPECT_EQ(zero_out.bytes, dark.bytes);
+
+    StickerParams bad_color = center;
+    bad_color.color = "#zzzzzz";
+    FrameData bad_out;
+    const base::Status bad_color_status =
+        gpu_sticker.value().render(black, bad_color, bad_out);
+    EXPECT_FALSE(bad_color_status.ok());
+    EXPECT_EQ(bad_color_status.code(), base::ErrorCode::kInvalidArgument);
+    FrameData wrong_format = black;
+    wrong_format.desc.format = PixelFormat::YUV420P;
+    const base::Status wrong_format_status =
+        gpu_sticker.value().render(wrong_format, center, bad_out);
+    EXPECT_FALSE(wrong_format_status.ok());
+    EXPECT_EQ(wrong_format_status.code(), base::ErrorCode::kNotSupported);
+    FrameData short_frame = black;
+    short_frame.bytes.resize(3);
+    const base::Status short_status =
+        gpu_sticker.value().render(short_frame, center, bad_out);
+    EXPECT_FALSE(short_status.ok());
+    EXPECT_EQ(short_status.code(), base::ErrorCode::kInvalidArgument);
+
+    ScopedEnvironmentVariable shader_env("ROOKIE_NLE_SHADER_DIR");
+    ASSERT_TRUE(shader_env.set("/nonexistent/rookie_nle_task3_shaders"));
+    EXPECT_FALSE(has_compositor_backend());
+    EXPECT_FALSE(has_compositor_backend(AlgorithmBackendKind::GPU));
+    EXPECT_FALSE(has_transition_renderer_backend());
+    EXPECT_FALSE(has_transition_renderer_backend(AlgorithmBackendKind::GPU));
+    EXPECT_FALSE(has_sticker_renderer_backend());
+    EXPECT_FALSE(has_sticker_renderer_backend(AlgorithmBackendKind::GPU));
+    const auto missing_shader_compositor = Compositor::create();
+    ASSERT_FALSE(missing_shader_compositor.ok());
+    EXPECT_EQ(missing_shader_compositor.status().code(),
+              base::ErrorCode::kNotSupported);
+    const auto missing_shader_transition = TransitionRenderer::create();
+    ASSERT_FALSE(missing_shader_transition.ok());
+    EXPECT_EQ(missing_shader_transition.status().code(),
+              base::ErrorCode::kNotSupported);
+    const auto missing_shader_sticker = StickerRenderer::create();
+    ASSERT_FALSE(missing_shader_sticker.ok());
+    EXPECT_EQ(missing_shader_sticker.status().code(),
+              base::ErrorCode::kNotSupported);
+    ASSERT_TRUE(shader_env.restore());
+    EXPECT_TRUE(has_compositor_backend());
+    EXPECT_TRUE(has_transition_renderer_backend());
+    EXPECT_TRUE(has_sticker_renderer_backend());
+}
+
+TEST(AlgorithmCapabilityTest, DefaultCompositeAndStickerNodesRequireGpu) {
+    ScopedEnvironmentVariable gpu_env("ROOKIE_NLE_DISABLE_GPU");
+    ASSERT_TRUE(gpu_env.set("1"));
+    const FrameData input = solid_frame({8, 8}, 10, 20, 30);
+    CompositeNode composite(generate_uuid_v7(), input.desc, FrameMapper{}, 1);
+    auto composite_result = run_node(composite, input);
+    EXPECT_FALSE(composite_result.report.errors.empty());
+    EXPECT_TRUE(composite_result.output.bytes.empty());
+
+    Effect effect;
+    effect.id = generate_uuid_v7();
+    effect.type = EffectType::Sticker;
+    effect.params.set("x", 0.5F);
+    effect.params.set("y", 0.5F);
+    effect.params.set("scale", 0.5F);
+    effect.params.set("opacity", 1.0F);
+    effect.params.set("color", std::string("#ff0000"));
+    StickerNode sticker(generate_uuid_v7(), effect, FrameRange{0, 10}, input.desc,
+                        FrameMapper{});
+    auto sticker_result = run_node(sticker, input);
+    EXPECT_FALSE(sticker_result.report.errors.empty());
+    EXPECT_TRUE(sticker_result.output.bytes.empty());
+
+    const FrameData first = solid_frame({8, 8}, 200, 0, 0);
+    const FrameData second = solid_frame({8, 8}, 0, 200, 0);
+    CompositeNode transition_composite(generate_uuid_v7(), input.desc, FrameMapper{}, 2);
+    transition_composite.set_layer(0, CompositeLayer{FrameRange{0, 10}, 0, 1.0F});
+    transition_composite.set_layer(1, CompositeLayer{FrameRange{0, 10}, 0, 1.0F});
+    CompositeTransition transition;
+    transition.from_port = 0;
+    transition.to_port = 1;
+    transition.kind = TransKind::CrossDissolve;
+    transition.mix_range = FrameRange{0, 10};
+    transition_composite.add_transition(transition);
+    const ResourceSlot first_slot{generate_uuid_v7(), 0};
+    const ResourceSlot second_slot{generate_uuid_v7(), 0};
+    ASSERT_TRUE(transition_composite.bind_input(0, first_slot).ok());
+    ASSERT_TRUE(transition_composite.bind_input(1, second_slot).ok());
+    FrameContext context;
+    context.frame = 5;
+    context.timebase = Rational{30, 1};
+    context.slots[first_slot] = first;
+    context.slots[second_slot] = second;
+    RenderReport report;
+    context.report = &report;
+    transition_composite.execute(context);
+    EXPECT_FALSE(report.errors.empty());
+    EXPECT_TRUE(context.slots.find(ResourceSlot{transition_composite.id(), 0}) ==
+                context.slots.end());
 }
 
 TEST(AlgorithmCapabilityTest, EffectNodeUsesGpuBackendForNewEffects) {

@@ -1,9 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
 
+#include "algorithm/gpu/rhi_gpu_runtime.h"
 #include "graph/edit_graph.h"
 #include "graph/graph_builder.h"
 #include "graph/nodes.h"
@@ -72,6 +77,99 @@ std::shared_ptr<EffectNode> find_effect(const std::shared_ptr<EditGraph>& graph,
         auto effect = std::dynamic_pointer_cast<EffectNode>(node);
         if (effect != nullptr && effect->effect().type == type) {
             return effect;
+        }
+    }
+    return nullptr;
+}
+
+class ScopedEnvironmentVariable {
+public:
+    explicit ScopedEnvironmentVariable(const char* name) : name_(name) {
+        const char* current = std::getenv(name_);
+        if (current != nullptr) {
+            saved_ = std::string(current);
+        }
+    }
+    ~ScopedEnvironmentVariable() { (void)restore(); }
+    ScopedEnvironmentVariable(const ScopedEnvironmentVariable&) = delete;
+    ScopedEnvironmentVariable& operator=(const ScopedEnvironmentVariable&) = delete;
+
+    [[nodiscard]] bool set(const char* value) const {
+        return setenv(name_, value, 1) == 0;
+    }
+
+    [[nodiscard]] bool restore() {
+        if (restored_) {
+            return true;
+        }
+        restored_ = true;
+        if (saved_.has_value()) {
+            return setenv(name_, saved_->c_str(), 1) == 0;
+        }
+        return unsetenv(name_) == 0;
+    }
+
+private:
+    const char* name_;
+    std::optional<std::string> saved_;
+    bool restored_{false};
+};
+
+FrameData solid_frame(const PortDesc& desc, std::uint8_t r, std::uint8_t g,
+                      std::uint8_t b) {
+    FrameData frame;
+    frame.desc = desc;
+    const std::size_t pixels =
+        static_cast<std::size_t>(desc.resolution.width) *
+        static_cast<std::size_t>(desc.resolution.height);
+    frame.bytes.resize(pixels * 4U);
+    for (std::size_t index = 0; index < frame.bytes.size(); index += 4U) {
+        frame.bytes[index] = r;
+        frame.bytes[index + 1] = g;
+        frame.bytes[index + 2] = b;
+        frame.bytes[index + 3] = 255U;
+    }
+    return frame;
+}
+
+struct CompositeRunResult {
+    FrameData output{};
+    RenderReport report{};
+};
+
+CompositeRunResult run_composite(CompositeNode& node, const FrameData& first,
+                                 const FrameData& second, FrameNumber frame) {
+    const ResourceSlot first_slot{generate_uuid_v7(), 0};
+    const ResourceSlot second_slot{generate_uuid_v7(), 0};
+    EXPECT_TRUE(node.bind_input(0, first_slot).ok());
+    EXPECT_TRUE(node.bind_input(1, second_slot).ok());
+    FrameContext context;
+    context.frame = frame;
+    context.timebase = Rational{30, 1};
+    context.slots[first_slot] = first;
+    context.slots[second_slot] = second;
+    RenderReport report;
+    context.report = &report;
+    node.execute(context);
+    CompositeRunResult result;
+    result.report = report;
+    const auto iterator = context.slots.find(ResourceSlot{node.id(), 0});
+    if (iterator != context.slots.end()) {
+        result.output = iterator->second;
+    }
+    return result;
+}
+
+std::shared_ptr<CompositeNode> find_transition_composite(
+    const std::shared_ptr<EditGraph>& graph) {
+    for (const auto& [id, node] : graph->nodes()) {
+        (void)id;
+        if (node->type() != NodeType::Composite) {
+            continue;
+        }
+        auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
+        if (composite != nullptr && !composite->transitions().empty()) {
+            return composite;
         }
     }
     return nullptr;
@@ -575,6 +673,62 @@ TEST(GraphBuilderTest, AppliesTrackEffectContentRangeAcrossGaps) {
     auto beyond = builder.build(timeline, FrameRange{0, 30}, small_output());
     ASSERT_TRUE(beyond.ok()) << beyond.status().message();
     EXPECT_EQ(find_effect(beyond.value(), EffectType::Brightness), nullptr);
+}
+
+TEST(GraphBuilderTest, GraphCompositeTransitionUsesGpuBackend) {
+    Timeline timeline = make_timeline();
+    Track track;
+    track.id = generate_uuid_v7();
+    track.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(track).ok());
+
+    Clip first = make_clip(0, 20, make_media("first.mp4", {64, 36}));
+    Clip second = make_clip(20, 20, make_media("second.mp4", {64, 36}));
+    Transition transition;
+    transition.id = generate_uuid_v7();
+    transition.boundary = Boundary::Out;
+    transition.kind = TransKind::CrossDissolve;
+    transition.duration = 6;
+    first.transitions.push_back(transition);
+    ASSERT_TRUE(timeline.add_clip(track.id, first).ok());
+    ASSERT_TRUE(timeline.add_clip(track.id, second).ok());
+
+    GraphBuilder builder;
+    auto built = builder.build(timeline, FrameRange{14, 12}, small_output());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    auto composite = find_transition_composite(built.value());
+    ASSERT_NE(composite, nullptr);
+    ASSERT_EQ(composite->input_count(), 2);
+    const PortDesc desc = composite->output_desc(0);
+    const FrameData first_frame = solid_frame(desc, 200, 100, 50);
+    const FrameData second_frame = solid_frame(desc, 40, 20, 10);
+
+    if (!gpu_runtime_available()) {
+        GTEST_SKIP() << "GPU runtime is unavailable";
+    }
+    const CompositeRunResult gpu_result =
+        run_composite(*composite, first_frame, second_frame, 17);
+    EXPECT_TRUE(gpu_result.report.errors.empty());
+    ASSERT_EQ(gpu_result.output.bytes.size(),
+              static_cast<std::size_t>(desc.resolution.width) *
+                  static_cast<std::size_t>(desc.resolution.height) * 4U);
+    EXPECT_EQ(gpu_result.output.bytes[0], 120U);
+    EXPECT_EQ(gpu_result.output.bytes[1], 60U);
+    EXPECT_EQ(gpu_result.output.bytes[2], 30U);
+    EXPECT_EQ(gpu_result.output.bytes[3], 255U);
+    EXPECT_FALSE(gpu_result.output.transparent);
+
+    ScopedEnvironmentVariable gpu_env("ROOKIE_NLE_DISABLE_GPU");
+    ASSERT_TRUE(gpu_env.set("1"));
+    auto disabled_built = builder.build(timeline, FrameRange{14, 12}, small_output());
+    ASSERT_TRUE(disabled_built.ok()) << disabled_built.status().message();
+    auto disabled_composite = find_transition_composite(disabled_built.value());
+    ASSERT_NE(disabled_composite, nullptr);
+    const CompositeRunResult disabled_result =
+        run_composite(*disabled_composite, first_frame, second_frame, 17);
+    EXPECT_FALSE(disabled_result.report.errors.empty());
+    EXPECT_TRUE(disabled_result.output.bytes.empty());
+    ASSERT_TRUE(gpu_env.restore());
 }
 
 TEST(GraphBuilderTest, DetectsInvalidCyclicGraphConnections) {

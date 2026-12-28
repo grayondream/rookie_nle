@@ -3,9 +3,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -16,6 +18,39 @@
 
 namespace rookie::nle {
 namespace {
+
+class ScopedEnvironmentVariable {
+public:
+    explicit ScopedEnvironmentVariable(const char* name) : name_(name) {
+        const char* current = std::getenv(name_);
+        if (current != nullptr) {
+            saved_ = std::string(current);
+        }
+    }
+    ~ScopedEnvironmentVariable() { (void)restore(); }
+    ScopedEnvironmentVariable(const ScopedEnvironmentVariable&) = delete;
+    ScopedEnvironmentVariable& operator=(const ScopedEnvironmentVariable&) = delete;
+
+    [[nodiscard]] bool set(const char* value) const {
+        return setenv(name_, value, 1) == 0;
+    }
+
+    [[nodiscard]] bool restore() {
+        if (restored_) {
+            return true;
+        }
+        restored_ = true;
+        if (saved_.has_value()) {
+            return setenv(name_, saved_->c_str(), 1) == 0;
+        }
+        return unsetenv(name_) == 0;
+    }
+
+private:
+    const char* name_;
+    std::optional<std::string> saved_;
+    bool restored_{false};
+};
 
 class TempDir {
 public:
@@ -1164,6 +1199,139 @@ TEST(PublicApiTest, ExportsTimelineAndReportsJobProgress) {
     bad.range = FrameRange{0, 0};
     auto invalid = sample.session->export_jobs().submit(bad);
     EXPECT_FALSE(invalid.ok());
+}
+
+TEST(PublicApiTest, GraphBuilderAndPublicPreviewUseGpuRenderPath) {
+    TempDir directory;
+    const auto media_path = directory.path() / "clip.mp4";
+    write_dummy_file(media_path, "dummy-media-bytes");
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    ProjectSettings settings;
+    settings.resolution = {16, 16};
+    settings.frame_rate = Rational{30, 1};
+    ASSERT_TRUE(session->project().set_settings(settings).ok());
+    if (!session->capabilities().gpu_preview) {
+        GTEST_SKIP() << "GPU preview is unavailable";
+    }
+    const MediaId media = import_dummy_media(*session, media_path);
+
+    auto track_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"});
+    ASSERT_TRUE(track_result.ok()) << track_result.status().message();
+    const TrackId track_v1 = track_result.value().affected[0];
+    auto top_track_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 2, "V2"});
+    ASSERT_TRUE(top_track_result.ok()) << top_track_result.status().message();
+    const TrackId track_v2 = top_track_result.value().affected[0];
+
+    InsertClipCommand insert_first;
+    insert_first.track = track_v1;
+    insert_first.media = media;
+    insert_first.timeline_range = FrameRange{0, 10};
+    insert_first.source_range = FrameRange{0, 10};
+    insert_first.name = "First";
+    auto first_inserted = session->edit().submit(insert_first);
+    ASSERT_TRUE(first_inserted.ok()) << first_inserted.status().message();
+    const ClipId first_clip = first_inserted.value().affected[0];
+
+    InsertClipCommand insert_second = insert_first;
+    insert_second.timeline_range = FrameRange{10, 10};
+    insert_second.name = "Second";
+    auto second_inserted = session->edit().submit(insert_second);
+    ASSERT_TRUE(second_inserted.ok()) << second_inserted.status().message();
+    const ClipId second_clip = second_inserted.value().affected[0];
+
+    AddTransitionCommand transition_command;
+    transition_command.clip = first_clip;
+    transition_command.boundary = Boundary::Out;
+    transition_command.kind = TransKind::CrossDissolve;
+    transition_command.duration = 4;
+    auto transition_result = session->edit().submit(transition_command);
+    ASSERT_TRUE(transition_result.ok()) << transition_result.status().message();
+
+    AddEffectCommand grayscale_command;
+    grayscale_command.clip = first_clip;
+    grayscale_command.type = EffectType::Grayscale;
+    grayscale_command.params["amount"] = 0.5F;
+    auto grayscale_result = session->edit().submit(grayscale_command);
+    ASSERT_TRUE(grayscale_result.ok()) << grayscale_result.status().message();
+
+    AddEffectCommand sticker_command;
+    sticker_command.clip = second_clip;
+    sticker_command.type = EffectType::Sticker;
+    sticker_command.params["x"] = 0.5F;
+    sticker_command.params["y"] = 0.5F;
+    sticker_command.params["scale"] = 0.5F;
+    sticker_command.params["opacity"] = 0.75F;
+    sticker_command.params["color"] = std::string("#ff0000");
+    auto sticker_result = session->edit().submit(sticker_command);
+    ASSERT_TRUE(sticker_result.ok()) << sticker_result.status().message();
+
+    InsertClipCommand insert_top = insert_first;
+    insert_top.track = track_v2;
+    insert_top.timeline_range = FrameRange{0, 20};
+    insert_top.name = "Top";
+    auto top_inserted = session->edit().submit(insert_top);
+    ASSERT_TRUE(top_inserted.ok()) << top_inserted.status().message();
+
+    const auto sink = std::make_shared<RecordingPreviewSink>();
+    ASSERT_TRUE(session->playback().set_preview_sink(sink).ok());
+    std::vector<Event> events;
+    auto subscription = session->events().subscribe(
+        {}, [&events](const Event& event) { events.push_back(event); });
+    ASSERT_TRUE(session->playback().seek(8).ok());
+    ASSERT_TRUE(wait_until(*session, [&]() { return sink->count() >= 1U; }));
+    auto preview_frames = sink->frames();
+    ASSERT_FALSE(preview_frames.empty());
+    EXPECT_EQ(preview_frames.front().frame, 8);
+    EXPECT_EQ(preview_frames.front().resolution, (Resolution{16, 16}));
+    ASSERT_NE(preview_frames.front().image, nullptr);
+    ASSERT_FALSE(preview_frames.front().image->bytes.empty());
+    bool saw_error = false;
+    for (const Event& event : events) {
+        if (event.kind == EventKind::Error) {
+            saw_error = true;
+            ADD_FAILURE() << event.message;
+        }
+    }
+    EXPECT_FALSE(saw_error);
+
+    ExportRequest request;
+    request.range = FrameRange{0, 12};
+    request.output.resolution = {16, 16};
+    request.output.frame_rate = Rational{30, 1};
+    request.output.pixel_format = PixelFormat::RGBA8Unorm;
+    request.output_path = directory.path() / "gpu-path.mp4";
+    request.container = "mp4";
+    request.video_codec = "mpeg4";
+    request.video_bitrate = 800000;
+    auto submitted = session->export_jobs().submit(request);
+    ASSERT_TRUE(submitted.ok()) << submitted.status().message();
+    ASSERT_TRUE(wait_until(*session, [&]() {
+        auto job = session->export_jobs().job(submitted.value());
+        return job.ok() && job.value().state == ProgressState::Completed;
+    }, std::chrono::milliseconds(8000)));
+    EXPECT_TRUE(std::filesystem::exists(request.output_path));
+
+    ScopedEnvironmentVariable gpu_env("ROOKIE_NLE_DISABLE_GPU");
+    ASSERT_TRUE(gpu_env.set("1"));
+    EXPECT_FALSE(session->capabilities().gpu_preview);
+    ExportRequest blocked = request;
+    blocked.range = FrameRange{0, 4};
+    blocked.output_path = directory.path() / "blocked.mp4";
+    auto blocked_submitted = session->export_jobs().submit(blocked);
+    ASSERT_TRUE(blocked_submitted.ok()) << blocked_submitted.status().message();
+    ASSERT_TRUE(wait_until(*session, [&]() {
+        auto job = session->export_jobs().job(blocked_submitted.value());
+        return job.ok() && job.value().state == ProgressState::Failed;
+    }, std::chrono::milliseconds(8000)));
+    auto blocked_job = session->export_jobs().job(blocked_submitted.value());
+    ASSERT_TRUE(blocked_job.ok());
+    EXPECT_EQ(blocked_job.value().state, ProgressState::Failed);
+    ASSERT_TRUE(gpu_env.restore());
+    EXPECT_TRUE(session->capabilities().gpu_preview);
+    (void)subscription;
 }
 
 TEST(PublicApiTest, SaveAsStagesProjectPathAfterSuccess) {

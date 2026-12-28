@@ -5,6 +5,9 @@
 #include <utility>
 
 #include "algorithm/cpu_compositor.h"
+#include "algorithm/gpu/rhi_compositor_backend.h"
+#include "algorithm/gpu/rhi_gpu_runtime.h"
+#include "algorithm/gpu/rhi_transition_backend.h"
 
 namespace rookie::nle {
 namespace {
@@ -34,7 +37,7 @@ std::once_flag& builtin_once() {
 }
 
 AlgorithmBackendKind resolve_kind(AlgorithmBackendKind kind) {
-    return kind == AlgorithmBackendKind::Auto ? AlgorithmBackendKind::CPU : kind;
+    return kind == AlgorithmBackendKind::Auto ? AlgorithmBackendKind::GPU : kind;
 }
 
 void ensure_builtin_backends() {
@@ -47,6 +50,14 @@ void ensure_builtin_backends() {
         transition_factories().try_emplace(
             AlgorithmBackendKind::CPU, []() -> std::unique_ptr<TransitionRendererBackend> {
                 return std::make_unique<CPUTransitionRendererBackend>();
+            });
+        compositor_factories().try_emplace(
+            AlgorithmBackendKind::GPU, []() -> std::unique_ptr<CompositorBackend> {
+                return std::make_unique<RhiCompositorBackend>();
+            });
+        transition_factories().try_emplace(
+            AlgorithmBackendKind::GPU, []() -> std::unique_ptr<TransitionRendererBackend> {
+                return std::make_unique<RhiTransitionRendererBackend>();
             });
     });
 }
@@ -63,6 +74,17 @@ Compositor::Compositor(std::unique_ptr<CompositorBackend> backend, AlgorithmBack
 base::Result<Compositor> Compositor::create(AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU) {
+        auto runtime = gpu_runtime();
+        if (!runtime.ok()) {
+            return runtime.status();
+        }
+        const base::Status shader = runtime.value()->ensure_shader(
+            "compositor.hlsl", kRhiCompositorPushConstantBytes);
+        if (!shader.ok()) {
+            return shader;
+        }
+    }
     CompositorBackendFactory factory;
     {
         const std::lock_guard<std::mutex> lock(registry_mutex());
@@ -106,6 +128,17 @@ TransitionRenderer::TransitionRenderer(std::unique_ptr<TransitionRendererBackend
 base::Result<TransitionRenderer> TransitionRenderer::create(AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU) {
+        auto runtime = gpu_runtime();
+        if (!runtime.ok()) {
+            return runtime.status();
+        }
+        const base::Status shader = runtime.value()->ensure_shader(
+            "transition.hlsl", kRhiTransitionPushConstantBytes);
+        if (!shader.ok()) {
+            return shader;
+        }
+    }
     TransitionRendererBackendFactory factory;
     {
         const std::lock_guard<std::mutex> lock(registry_mutex());
@@ -163,6 +196,9 @@ void unregister_compositor_backend(AlgorithmBackendKind kind) noexcept {
 bool has_compositor_backend(AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU && !gpu_runtime_available()) {
+        return false;
+    }
     const std::lock_guard<std::mutex> lock(registry_mutex());
     return compositor_factories().contains(resolved);
 }
@@ -192,6 +228,9 @@ void unregister_transition_renderer_backend(AlgorithmBackendKind kind) noexcept 
 bool has_transition_renderer_backend(AlgorithmBackendKind kind) {
     ensure_builtin_backends();
     const AlgorithmBackendKind resolved = resolve_kind(kind);
+    if (resolved == AlgorithmBackendKind::GPU && !gpu_runtime_available()) {
+        return false;
+    }
     const std::lock_guard<std::mutex> lock(registry_mutex());
     return transition_factories().contains(resolved);
 }

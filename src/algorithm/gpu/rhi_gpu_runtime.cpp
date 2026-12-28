@@ -60,6 +60,18 @@ bool gpu_disabled_by_env() {
     return !text.empty() && text != "0";
 }
 
+struct ShaderSpec {
+    const char* name;
+    std::uint32_t push_constant_size;
+};
+
+constexpr ShaderSpec kRuntimeShaders[] = {
+    {"image_effect.hlsl", kRhiImageEffectPushConstantBytes},
+    {"compositor.hlsl", kRhiCompositorPushConstantBytes},
+    {"transition.hlsl", kRhiTransitionPushConstantBytes},
+    {"sticker.hlsl", kRhiStickerPushConstantBytes},
+};
+
 struct ScopedRhiResource {
     explicit ScopedRhiResource(rhi_resource_t resource) : resource(resource) {}
     ~ScopedRhiResource() {
@@ -269,22 +281,24 @@ struct RhiGpuRuntime::Impl {
             destroy_all();
             return status;
         }
-        auto shader_path = resolve_gpu_shader_path("image_effect.hlsl");
-        if (!shader_path.ok()) {
-            const base::Status status = base::Status::errorf(
-                base::ErrorCode::kNotSupported,
-                "GPU runtime shader unavailable: {}", shader_path.status().message());
-            destroy_all();
-            return status;
-        }
-        auto pipeline =
-            ensure_pipeline(shader_path.value(), kRhiImageEffectPushConstantBytes);
-        if (!pipeline.ok()) {
-            const base::Status status =
-                base::Status::error(base::ErrorCode::kNotSupported,
-                                    pipeline.status().message());
-            destroy_all();
-            return status;
+        for (const ShaderSpec& spec : kRuntimeShaders) {
+            auto shader_path = resolve_gpu_shader_path(spec.name);
+            if (!shader_path.ok()) {
+                const base::Status status = base::Status::errorf(
+                    base::ErrorCode::kNotSupported,
+                    "GPU runtime shader unavailable: {}",
+                    shader_path.status().message());
+                destroy_all();
+                return status;
+            }
+            auto pipeline = ensure_pipeline(shader_path.value(), spec.push_constant_size);
+            if (!pipeline.ok()) {
+                const base::Status status =
+                    base::Status::error(base::ErrorCode::kNotSupported,
+                                        pipeline.status().message());
+                destroy_all();
+                return status;
+            }
         }
         return base::Status::success();
     }
@@ -323,9 +337,12 @@ struct RhiGpuRuntime::Impl {
     }
 
     base::Status dispatch(const RhiComputeRequest& request) {
-        if (request.shader_name.empty() || request.input == nullptr ||
-            request.output == nullptr || request.input_size == 0 ||
-            request.input_size != request.output_size ||
+        std::vector<RhiBufferView> input_views = request.inputs;
+        if (input_views.empty() && request.input != nullptr && request.input_size > 0) {
+            input_views.push_back(RhiBufferView{request.input, request.input_size});
+        }
+        if (request.shader_name.empty() || input_views.empty() ||
+            request.output == nullptr || request.output_size == 0 ||
             request.group_count_x == 0 || request.group_count_y == 0 ||
             request.group_count_z == 0 ||
             request.push_constant_size > RHI_PIPELINE_PUSH_CONSTANT_MAX_SIZE ||
@@ -333,6 +350,12 @@ struct RhiGpuRuntime::Impl {
             (request.push_constant_size > 0 && request.push_constants == nullptr)) {
             return base::Status::error(base::ErrorCode::kInvalidArgument,
                                        "RHI compute request is invalid");
+        }
+        for (const RhiBufferView& view : input_views) {
+            if (view.data == nullptr || view.size == 0) {
+                return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                           "RHI compute request is invalid");
+            }
         }
         const std::lock_guard<std::mutex> lock(mutex);
         if (device == nullptr || queue == nullptr || command == nullptr ||
@@ -350,46 +373,67 @@ struct RhiGpuRuntime::Impl {
         if (!pipeline.ok()) {
             return pipeline.status();
         }
-        rhi_buffer_desc_t buffer_desc{};
-        buffer_desc.struct_size = sizeof(buffer_desc);
-        buffer_desc.size = request.input_size;
-        buffer_desc.usage = RHI_USAGE_STORAGE | RHI_USAGE_HOST_MAPPED;
-        buffer_desc.memory_type = RHI_MEMORY_HOST_VISIBLE;
-        rhi_resource_t input = rhi_buffer_create(device, &buffer_desc);
-        if (input == nullptr) {
-            return rhi_last_error_status(base::ErrorCode::kInternal,
-                                         "RHI input buffer creation");
+        std::vector<std::unique_ptr<ScopedRhiResource>> input_guards;
+        std::vector<rhi_resource_t> input_resources;
+        input_guards.reserve(input_views.size());
+        input_resources.reserve(input_views.size());
+        for (const RhiBufferView& view : input_views) {
+            rhi_buffer_desc_t buffer_desc{};
+            buffer_desc.struct_size = sizeof(buffer_desc);
+            buffer_desc.size = view.size;
+            buffer_desc.usage = RHI_USAGE_STORAGE | RHI_USAGE_HOST_MAPPED;
+            buffer_desc.memory_type = RHI_MEMORY_HOST_VISIBLE;
+            rhi_resource_t input = rhi_buffer_create(device, &buffer_desc);
+            if (input == nullptr) {
+                return rhi_last_error_status(base::ErrorCode::kInternal,
+                                             "RHI input buffer creation");
+            }
+            input_guards.push_back(std::make_unique<ScopedRhiResource>(input));
+            input_resources.push_back(input);
         }
-        const ScopedRhiResource input_guard(input);
-        rhi_resource_t output = rhi_buffer_create(device, &buffer_desc);
+        rhi_buffer_desc_t output_desc{};
+        output_desc.struct_size = sizeof(output_desc);
+        output_desc.size = request.output_size;
+        output_desc.usage = RHI_USAGE_STORAGE | RHI_USAGE_HOST_MAPPED;
+        output_desc.memory_type = RHI_MEMORY_HOST_VISIBLE;
+        rhi_resource_t output = rhi_buffer_create(device, &output_desc);
         if (output == nullptr) {
             return rhi_last_error_status(base::ErrorCode::kInternal,
                                          "RHI output buffer creation");
         }
         const ScopedRhiResource output_guard(output);
-        void* mapped = nullptr;
-        rhi_status_t status = rhi_buffer_map(input, 0, request.input_size, &mapped);
-        if (status != RHI_OK) {
-            return rhi_status_error(base::ErrorCode::kInternal,
-                                    "RHI input buffer map", status);
+        for (std::size_t index = 0; index < input_views.size(); ++index) {
+            void* mapped = nullptr;
+            rhi_status_t status = rhi_buffer_map(input_resources[index], 0,
+                                                 input_views[index].size, &mapped);
+            if (status != RHI_OK) {
+                return rhi_status_error(base::ErrorCode::kInternal,
+                                        "RHI input buffer map", status);
+            }
+            std::memcpy(mapped, input_views[index].data, input_views[index].size);
+            rhi_buffer_unmap(input_resources[index]);
         }
-        std::memcpy(mapped, request.input, request.input_size);
-        rhi_buffer_unmap(input);
 
         base::Status reset_status = reset_command();
         if (!reset_status.ok()) {
             return reset_status;
         }
-        status = rhi_cmd_begin(command);
+        rhi_status_t status = rhi_cmd_begin(command);
         if (status != RHI_OK) {
             return rhi_status_error(base::ErrorCode::kInternal,
                                     "RHI command begin", status);
         }
         command_dirty = true;
-        add_barrier(input, RHI_STAGE_HOST, RHI_ACCESS_HOST_WRITE,
-                    RHI_STAGE_COMPUTE_SHADER, RHI_ACCESS_SHADER_READ);
+        for (rhi_resource_t resource : input_resources) {
+            add_barrier(resource, RHI_STAGE_HOST, RHI_ACCESS_HOST_WRITE,
+                        RHI_STAGE_COMPUTE_SHADER, RHI_ACCESS_SHADER_READ);
+        }
         rhi_cmd_bind_pipeline(command, pipeline.value());
-        rhi_cmd_bind_buffer(command, RHI_BINDING_SRV_SLOT(0), input);
+        for (std::size_t index = 0; index < input_resources.size(); ++index) {
+            rhi_cmd_bind_buffer(command,
+                                RHI_BINDING_SRV_SLOT(static_cast<std::uint32_t>(index)),
+                                input_resources[index]);
+        }
         rhi_cmd_bind_buffer(command, RHI_BINDING_UAV_SLOT(0), output);
         if (request.push_constant_size > 0) {
             rhi_cmd_push_constants(command, RHI_SHADER_STAGE_COMPUTE, 0,
@@ -415,7 +459,7 @@ struct RhiGpuRuntime::Impl {
             return rhi_status_error(base::ErrorCode::kInternal,
                                     "RHI compute wait", status);
         }
-        mapped = nullptr;
+        void* mapped = nullptr;
         status = rhi_buffer_map(output, 0, request.output_size, &mapped);
         if (status != RHI_OK) {
             return rhi_status_error(base::ErrorCode::kInternal,
@@ -460,6 +504,31 @@ base::Status RhiGpuRuntime::dispatch(const RhiComputeRequest& request) {
     return impl_->dispatch(request);
 }
 
+base::Status RhiGpuRuntime::ensure_shader(const std::string& shader_name,
+                                          std::uint32_t push_constant_size) {
+    if (impl_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotSupported,
+                                   "RHI GPU runtime is not initialized");
+    }
+    const std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->device == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotSupported,
+                                   "RHI GPU runtime is not initialized");
+    }
+    auto shader_path = resolve_gpu_shader_path(shader_name);
+    if (!shader_path.ok()) {
+        return base::Status::errorf(
+            base::ErrorCode::kNotSupported, "GPU shader unavailable: {}",
+            shader_path.status().message());
+    }
+    auto pipeline = impl_->ensure_pipeline(shader_path.value(), push_constant_size);
+    if (!pipeline.ok()) {
+        return base::Status::error(base::ErrorCode::kNotSupported,
+                                   pipeline.status().message());
+    }
+    return base::Status::success();
+}
+
 const std::string& RhiGpuRuntime::device_name() const noexcept {
     static const std::string empty;
     return impl_ != nullptr ? impl_->device_name : empty;
@@ -492,7 +561,16 @@ base::Result<RhiGpuRuntime*> gpu_runtime() {
 }
 
 bool gpu_runtime_available() {
-    return gpu_runtime().ok();
+    auto runtime = gpu_runtime();
+    if (!runtime.ok()) {
+        return false;
+    }
+    for (const ShaderSpec& spec : kRuntimeShaders) {
+        if (!runtime.value()->ensure_shader(spec.name, spec.push_constant_size).ok()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string gpu_runtime_unavailable_reason() {
