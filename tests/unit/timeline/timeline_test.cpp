@@ -187,6 +187,60 @@ TEST(TimelineTest, ValidatesHierarchicalTrackParentsAndEffectKinds) {
     }
 }
 
+TEST(TimelineTest, ValidatesNewEffectTypesInEffectTracksAndClips) {
+    Timeline timeline;
+    timeline.project_frame_rate = Rational{30, 1};
+    Track video = make_track(TrackKind::Video, 0, "V1");
+    ASSERT_TRUE(timeline.add_track(video).ok());
+
+    Track effect_track = make_track(TrackKind::Effect, 1, "F1");
+    effect_track.parent_id = video.id;
+    for (const EffectType type :
+         {EffectType::Brightness, EffectType::Rotate, EffectType::Scale,
+          EffectType::Grayscale, EffectType::Starlight}) {
+        effect_track.effects.push_back(make_effect(type));
+    }
+    ASSERT_TRUE(timeline.add_track(effect_track).ok());
+
+    Clip clip = make_clip(generate_uuid_v7(), 0, 30);
+    for (const EffectType type :
+         {EffectType::Rotate, EffectType::Scale, EffectType::Grayscale,
+          EffectType::Starlight}) {
+        clip.effects.push_back(make_effect(type));
+    }
+    ASSERT_TRUE(timeline.add_clip(video.id, clip).ok());
+
+    const auto valid = timeline.validate();
+    EXPECT_TRUE(valid.ok()) << valid.message();
+
+    {
+        Timeline broken;
+        broken.project_frame_rate = Rational{30, 1};
+        Track video_root = make_track(TrackKind::Video, 0, "V1");
+        ASSERT_TRUE(broken.add_track(video_root).ok());
+        Track algorithm = make_track(TrackKind::Algorithm, 1, "G1");
+        algorithm.parent_id = video_root.id;
+        algorithm.effects.push_back(make_effect(EffectType::Brightness));
+        ASSERT_TRUE(broken.add_track(algorithm).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+    {
+        Timeline broken;
+        broken.project_frame_rate = Rational{30, 1};
+        Track video_root = make_track(TrackKind::Video, 0, "V1");
+        ASSERT_TRUE(broken.add_track(video_root).ok());
+        Track algorithm = make_track(TrackKind::Algorithm, 1, "G1");
+        algorithm.parent_id = video_root.id;
+        algorithm.effects.push_back(make_effect(EffectType::Rotate));
+        ASSERT_TRUE(broken.add_track(algorithm).ok());
+        const auto status = broken.validate();
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+    }
+}
+
 TEST(TimelineTest, RejectsParentCyclesAndDanglingParents) {
     {
         Timeline timeline;

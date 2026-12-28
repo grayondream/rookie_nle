@@ -1,12 +1,17 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <any>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 
+#include "algorithm/algorithm_registry.h"
 #include "algorithm/compositor.h"
+#include "algorithm/cpu_image_effect.h"
 #include "algorithm/image_effect.h"
 #include "algorithm/motion_tracker.h"
 #include "algorithm/sticker_renderer.h"
@@ -212,6 +217,59 @@ TEST(AlgorithmCapabilityTest, StickerRendererBlendsOverlayAndStickerNodeUsesIt) 
     ASSERT_GE(result.output.bytes.size(), 4U);
     const std::size_t center2 = (4U * 8U + 4U) * 4U;
     EXPECT_EQ(result.output.bytes[center2], 255);
+}
+
+TEST(AlgorithmCapabilityTest, NewEffectDescriptorsExposeParams) {
+    for (const EffectType type :
+         {EffectType::Scale, EffectType::Rotate, EffectType::Grayscale,
+          EffectType::Starlight}) {
+        auto descriptor = effect_descriptor(type);
+        ASSERT_TRUE(descriptor.ok()) << descriptor.status().message();
+        EXPECT_EQ(descriptor.value().type, type);
+        EXPECT_FALSE(descriptor.value().name.empty());
+        EXPECT_FALSE(descriptor.value().params.empty());
+        EXPECT_FALSE(descriptor.value().tags.empty());
+    }
+
+    auto starlight = effect_descriptor(EffectType::Starlight);
+    ASSERT_TRUE(starlight.ok());
+    const std::vector<ParamDescriptor>& params = starlight.value().params;
+    const auto seed = std::find_if(params.begin(), params.end(),
+                                   [](const ParamDescriptor& param) {
+                                       return param.id == "seed";
+                                   });
+    ASSERT_NE(seed, params.end());
+    EXPECT_EQ(seed->type, ParamValueType::Int);
+    const auto* seed_default = std::get_if<std::int64_t>(&seed->default_value);
+    ASSERT_NE(seed_default, nullptr);
+    EXPECT_EQ(*seed_default, 0);
+    EXPECT_FALSE(seed->animatable);
+
+    const auto color = std::find_if(params.begin(), params.end(),
+                                    [](const ParamDescriptor& param) {
+                                        return param.id == "color";
+                                    });
+    ASSERT_NE(color, params.end());
+    EXPECT_EQ(color->type, ParamValueType::String);
+    EXPECT_EQ(std::get<std::string>(color->default_value), "#fff4c2");
+    EXPECT_FALSE(color->animatable);
+}
+
+TEST(AlgorithmCapabilityTest, GpuOnlyEffectsReportUnsupportedOnCpuBackend) {
+    const FrameData input = solid_frame({4, 4}, 20, 40, 60);
+    for (const EffectType type :
+         {EffectType::Rotate, EffectType::Grayscale, EffectType::Starlight}) {
+        CPUImageEffectBackend backend(type);
+        ImageEffectRequest request;
+        request.input = &input;
+        request.output_desc = input.desc;
+        request.timeline_frame = 0;
+        request.effect.type = type;
+        FrameData output;
+        const base::Status status = backend.apply(request, output);
+        EXPECT_FALSE(status.ok());
+        EXPECT_EQ(status.code(), base::ErrorCode::kNotSupported);
+    }
 }
 
 TEST(AlgorithmCapabilityTest, MotionTrackNodeRunsAnalysisNode) {

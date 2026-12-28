@@ -129,6 +129,9 @@ base::Status CPUImageEffectBackend::apply(const ImageEffectRequest& request,
         case EffectType::Scale:
         case EffectType::ColorConvert:
             break;
+        case EffectType::Rotate:
+        case EffectType::Grayscale:
+        case EffectType::Starlight:
         case EffectType::ModelSegmentation:
         case EffectType::ModelGeneric:
         case EffectType::Custom:

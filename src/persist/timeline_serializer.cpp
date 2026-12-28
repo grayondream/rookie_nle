@@ -380,7 +380,7 @@ void write_effect(Writer& writer, const Effect& effect) {
 bool read_effect(Reader& reader, Effect& effect) {
     std::uint32_t type = 0;
     if (!reader.u64(effect.id.hi) || !reader.u64(effect.id.lo) ||
-        !reader.u32(type) || type > static_cast<std::uint32_t>(EffectType::Sticker) ||
+        !reader.u32(type) || type > static_cast<std::uint32_t>(EffectType::Starlight) ||
         !read_range(reader, effect.active_range) ||
         !read_param_set(reader, effect.params)) {
         return false;

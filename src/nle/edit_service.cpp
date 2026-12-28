@@ -128,6 +128,9 @@ bool track_effect_type_allowed(TrackKind kind, EffectType type) {
             case EffectType::Scale:
             case EffectType::Custom:
             case EffectType::Sticker:
+            case EffectType::Rotate:
+            case EffectType::Grayscale:
+            case EffectType::Starlight:
                 return true;
             case EffectType::ModelSegmentation:
             case EffectType::ModelGeneric:

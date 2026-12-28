@@ -18,6 +18,9 @@ enum class EffectType {
     ModelGeneric,
     Custom,
     Sticker,
+    Rotate,
+    Grayscale,
+    Starlight,
 };
 
 enum class InterpType {

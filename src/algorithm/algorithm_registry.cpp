@@ -1,5 +1,6 @@
 #include "algorithm/algorithm_registry.h"
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -30,6 +31,16 @@ ParamDescriptor string_param(std::string id, std::string label, std::string defa
     descriptor.label = std::move(label);
     descriptor.type = ParamValueType::String;
     descriptor.default_value = std::move(default_value);
+    descriptor.animatable = false;
+    return descriptor;
+}
+
+ParamDescriptor int_param(std::string id, std::string label, std::int64_t default_value) {
+    ParamDescriptor descriptor;
+    descriptor.id = std::move(id);
+    descriptor.label = std::move(label);
+    descriptor.type = ParamValueType::Int;
+    descriptor.default_value = default_value;
     descriptor.animatable = false;
     return descriptor;
 }
@@ -75,6 +86,56 @@ std::vector<EffectDescriptor>& mutable_effect_catalog() {
         blur.name = "Blur";
         blur.tags = {"filter"};
         result.push_back(std::move(blur));
+
+        EffectDescriptor scale;
+        scale.type = EffectType::Scale;
+        scale.name = "Scale";
+        scale.tags = {"transform"};
+        scale.params.push_back(
+            float_param("scale_x", "Scale X", 1.0F, 0.01, 16.0, 0.01, true));
+        scale.params.push_back(
+            float_param("scale_y", "Scale Y", 1.0F, 0.01, 16.0, 0.01, true));
+        scale.params.push_back(
+            float_param("center_x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
+        scale.params.push_back(
+            float_param("center_y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
+        result.push_back(std::move(scale));
+
+        EffectDescriptor rotate;
+        rotate.type = EffectType::Rotate;
+        rotate.name = "Rotate";
+        rotate.tags = {"transform"};
+        rotate.params.push_back(
+            float_param("angle", "Angle", 0.0F, -360.0, 360.0, 1.0, true));
+        rotate.params.push_back(
+            float_param("center_x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
+        rotate.params.push_back(
+            float_param("center_y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
+        result.push_back(std::move(rotate));
+
+        EffectDescriptor grayscale;
+        grayscale.type = EffectType::Grayscale;
+        grayscale.name = "Grayscale";
+        grayscale.tags = {"color"};
+        grayscale.params.push_back(
+            float_param("amount", "Amount", 1.0F, 0.0, 1.0, 0.01, true));
+        result.push_back(std::move(grayscale));
+
+        EffectDescriptor starlight;
+        starlight.type = EffectType::Starlight;
+        starlight.name = "Starlight";
+        starlight.tags = {"overlay"};
+        starlight.params.push_back(
+            float_param("density", "Density", 0.12F, 0.0, 1.0, 0.01, true));
+        starlight.params.push_back(
+            float_param("size", "Size", 0.06F, 0.01, 0.5, 0.01, true));
+        starlight.params.push_back(
+            float_param("intensity", "Intensity", 1.2F, 0.0, 4.0, 0.01, true));
+        starlight.params.push_back(
+            float_param("twinkle_speed", "Twinkle Speed", 1.5F, 0.0, 10.0, 0.01, true));
+        starlight.params.push_back(string_param("color", "Color", "#fff4c2"));
+        starlight.params.push_back(int_param("seed", "Seed", std::int64_t{0}));
+        result.push_back(std::move(starlight));
 
         EffectDescriptor segmentation;
         segmentation.type = EffectType::ModelSegmentation;

@@ -6,9 +6,12 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "algorithm/image_effect.h"
 #include "media/video_encoder.h"
 #include "nle/nle.h"
 
@@ -117,6 +120,52 @@ bool wait_until(NleSession& session, Predicate predicate,
     session.events().poll_job_events();
     return predicate();
 }
+
+class TestEffectBackend final : public ImageEffectBackend {
+public:
+    std::string_view type_name() const noexcept override {
+        return "test-image-effect";
+    }
+    base::Status apply(const ImageEffectRequest& request, FrameData& output) override {
+        if (request.input == nullptr) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "effect input is missing");
+        }
+        output = *request.input;
+        return base::Status::success();
+    }
+};
+
+class TemporaryEffectBackends {
+public:
+    explicit TemporaryEffectBackends(std::vector<EffectType> types) {
+        for (const EffectType type : types) {
+            for (const AlgorithmBackendKind kind :
+                 {AlgorithmBackendKind::CPU, AlgorithmBackendKind::GPU}) {
+                if (has_image_effect_backend(type, kind)) {
+                    continue;
+                }
+                const base::Status status = register_image_effect_backend(
+                    type, kind, []() -> std::unique_ptr<ImageEffectBackend> {
+                        return std::make_unique<TestEffectBackend>();
+                    });
+                if (status.ok()) {
+                    registered_.push_back({type, kind});
+                }
+            }
+        }
+    }
+    ~TemporaryEffectBackends() {
+        for (const auto& [type, kind] : registered_) {
+            unregister_image_effect_backend(type, kind);
+        }
+    }
+    TemporaryEffectBackends(const TemporaryEffectBackends&) = delete;
+    TemporaryEffectBackends& operator=(const TemporaryEffectBackends&) = delete;
+
+private:
+    std::vector<std::pair<EffectType, AlgorithmBackendKind>> registered_{};
+};
 
 std::unique_ptr<NleSession> open_empty_session() {
     SessionOptions options;
@@ -364,6 +413,287 @@ TEST(PublicApiTest, EditsTimelineWithLayoutEffectsAndTransactions) {
     EXPECT_EQ(updated_clip.effects[0].id, second_effect_id);
     EXPECT_EQ(updated_clip.effects[1].active_range, (FrameRange{0, 4}));
     EXPECT_EQ(updated_clip.source_range, (FrameRange{2, 8}));
+}
+
+TEST(PublicApiTest, NewEffectCatalogAndParamsValidate) {
+    TempDir directory;
+    const auto media_path = directory.path() / "clip.mp4";
+    write_dummy_file(media_path, "dummy-media-bytes");
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    TemporaryEffectBackends test_backends(
+        {EffectType::Scale, EffectType::Rotate, EffectType::Grayscale,
+         EffectType::Starlight});
+    const MediaId media_id = import_dummy_media(*session, media_path);
+    auto v1_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"});
+    ASSERT_TRUE(v1_result.ok()) << v1_result.status().message();
+    const TrackId v1 = v1_result.value().affected[0];
+
+    InsertClipCommand insert;
+    insert.track = v1;
+    insert.media = media_id;
+    insert.timeline_range = FrameRange{0, 20};
+    insert.source_range = FrameRange{0, 4};
+    insert.name = "Clip";
+    auto inserted = session->edit().submit(insert);
+    ASSERT_TRUE(inserted.ok()) << inserted.status().message();
+    const ClipId clip = inserted.value().affected[0];
+
+    auto find_descriptor = [](const std::vector<EffectDescriptor>& catalog,
+                              EffectType type) -> const EffectDescriptor* {
+        for (const EffectDescriptor& descriptor : catalog) {
+            if (descriptor.type == type) {
+                return &descriptor;
+            }
+        }
+        return nullptr;
+    };
+    auto find_param = [](const EffectDescriptor& descriptor,
+                         const std::string& id) -> const ParamDescriptor* {
+        for (const ParamDescriptor& param : descriptor.params) {
+            if (param.id == id) {
+                return &param;
+            }
+        }
+        return nullptr;
+    };
+    auto expect_float_param = [&find_param](const EffectDescriptor& descriptor,
+                                            const char* id, float default_value,
+                                            double min, double max, double step,
+                                            bool animatable) {
+        const ParamDescriptor* param = find_param(descriptor, id);
+        ASSERT_NE(param, nullptr) << id;
+        EXPECT_EQ(param->type, ParamValueType::Float) << id;
+        const auto* value = std::get_if<float>(&param->default_value);
+        ASSERT_NE(value, nullptr) << id;
+        EXPECT_FLOAT_EQ(*value, default_value) << id;
+        ASSERT_TRUE(param->min.has_value()) << id;
+        ASSERT_TRUE(param->max.has_value()) << id;
+        EXPECT_DOUBLE_EQ(*param->min, min) << id;
+        EXPECT_DOUBLE_EQ(*param->max, max) << id;
+        EXPECT_DOUBLE_EQ(param->step, step) << id;
+        EXPECT_EQ(param->animatable, animatable) << id;
+    };
+
+    const std::vector<EffectDescriptor> catalog = session->edit().effect_catalog();
+    const EffectDescriptor* scale = find_descriptor(catalog, EffectType::Scale);
+    const EffectDescriptor* rotate = find_descriptor(catalog, EffectType::Rotate);
+    const EffectDescriptor* grayscale = find_descriptor(catalog, EffectType::Grayscale);
+    const EffectDescriptor* starlight = find_descriptor(catalog, EffectType::Starlight);
+    ASSERT_NE(scale, nullptr);
+    ASSERT_NE(rotate, nullptr);
+    ASSERT_NE(grayscale, nullptr);
+    ASSERT_NE(starlight, nullptr);
+    EXPECT_TRUE(scale->available);
+    EXPECT_TRUE(rotate->available);
+    EXPECT_TRUE(grayscale->available);
+    EXPECT_TRUE(starlight->available);
+
+    EXPECT_EQ(scale->name, "Scale");
+    EXPECT_EQ(scale->params.size(), 4U);
+    expect_float_param(*scale, "scale_x", 1.0F, 0.01, 16.0, 0.01, true);
+    expect_float_param(*scale, "scale_y", 1.0F, 0.01, 16.0, 0.01, true);
+    expect_float_param(*scale, "center_x", 0.5F, 0.0, 1.0, 0.01, true);
+    expect_float_param(*scale, "center_y", 0.5F, 0.0, 1.0, 0.01, true);
+
+    EXPECT_EQ(rotate->name, "Rotate");
+    EXPECT_EQ(rotate->params.size(), 3U);
+    expect_float_param(*rotate, "angle", 0.0F, -360.0, 360.0, 1.0, true);
+    expect_float_param(*rotate, "center_x", 0.5F, 0.0, 1.0, 0.01, true);
+    expect_float_param(*rotate, "center_y", 0.5F, 0.0, 1.0, 0.01, true);
+
+    EXPECT_EQ(grayscale->name, "Grayscale");
+    EXPECT_EQ(grayscale->params.size(), 1U);
+    expect_float_param(*grayscale, "amount", 1.0F, 0.0, 1.0, 0.01, true);
+
+    EXPECT_EQ(starlight->name, "Starlight");
+    EXPECT_EQ(starlight->params.size(), 6U);
+    expect_float_param(*starlight, "density", 0.12F, 0.0, 1.0, 0.01, true);
+    expect_float_param(*starlight, "size", 0.06F, 0.01, 0.5, 0.01, true);
+    expect_float_param(*starlight, "intensity", 1.2F, 0.0, 4.0, 0.01, true);
+    expect_float_param(*starlight, "twinkle_speed", 1.5F, 0.0, 10.0, 0.01, true);
+    const ParamDescriptor* color = find_param(*starlight, "color");
+    ASSERT_NE(color, nullptr);
+    EXPECT_EQ(color->type, ParamValueType::String);
+    const auto* color_default = std::get_if<std::string>(&color->default_value);
+    ASSERT_NE(color_default, nullptr);
+    EXPECT_EQ(*color_default, "#fff4c2");
+    EXPECT_FALSE(color->animatable);
+    const ParamDescriptor* seed = find_param(*starlight, "seed");
+    ASSERT_NE(seed, nullptr);
+    EXPECT_EQ(seed->type, ParamValueType::Int);
+    const auto* seed_default = std::get_if<std::int64_t>(&seed->default_value);
+    ASSERT_NE(seed_default, nullptr);
+    EXPECT_EQ(*seed_default, 0);
+    EXPECT_FALSE(seed->animatable);
+
+    AddTrackCommand rotate_track;
+    rotate_track.kind = TrackKind::Effect;
+    rotate_track.layer = 1;
+    rotate_track.name = "Rotate";
+    rotate_track.parent = v1;
+    rotate_track.effect_type = EffectType::Rotate;
+    rotate_track.params["angle"] = 30.0F;
+    auto track_result = session->edit().submit(rotate_track);
+    ASSERT_TRUE(track_result.ok()) << track_result.status().message();
+    ASSERT_GE(track_result.value().affected.size(), 2U);
+    const TrackId rotate_track_id = track_result.value().affected[0];
+    const EffectId track_effect = track_result.value().affected[1];
+
+    ASSERT_TRUE(session->edit()
+                    .submit(SetTrackEffectParamCommand{rotate_track_id, track_effect,
+                                                       "angle", -180.0F})
+                    .ok());
+    auto bad_track_angle = session->edit().submit(
+        SetTrackEffectParamCommand{rotate_track_id, track_effect, "angle", 400.0F});
+    EXPECT_FALSE(bad_track_angle.ok());
+    EXPECT_EQ(bad_track_angle.status().code(), base::ErrorCode::kInvalidArgument);
+
+    AddEffectCommand add_grayscale;
+    add_grayscale.clip = clip;
+    add_grayscale.type = EffectType::Grayscale;
+    add_grayscale.params["amount"] = 0.5F;
+    auto grayscale_result = session->edit().submit(add_grayscale);
+    ASSERT_TRUE(grayscale_result.ok()) << grayscale_result.status().message();
+    const EffectId grayscale_effect = grayscale_result.value().affected[0];
+
+    AddEffectCommand add_starlight;
+    add_starlight.clip = clip;
+    add_starlight.type = EffectType::Starlight;
+    add_starlight.params["density"] = 0.25F;
+    add_starlight.params["seed"] = std::int64_t{7};
+    add_starlight.params["color"] = std::string("#aabbcc");
+    auto starlight_result = session->edit().submit(add_starlight);
+    ASSERT_TRUE(starlight_result.ok()) << starlight_result.status().message();
+    const EffectId starlight_effect = starlight_result.value().affected[0];
+
+    AddEffectCommand add_rotate;
+    add_rotate.clip = clip;
+    add_rotate.type = EffectType::Rotate;
+    auto rotate_result = session->edit().submit(add_rotate);
+    ASSERT_TRUE(rotate_result.ok()) << rotate_result.status().message();
+    const EffectId rotate_effect = rotate_result.value().affected[0];
+
+    ASSERT_TRUE(session->edit()
+                    .submit(SetEffectParamCommand{clip, rotate_effect, "angle",
+                                                  45.0F})
+                    .ok());
+    auto bad_clip_angle = session->edit().submit(
+        SetEffectParamCommand{clip, rotate_effect, "angle", 361.0F});
+    EXPECT_FALSE(bad_clip_angle.ok());
+    EXPECT_EQ(bad_clip_angle.status().code(), base::ErrorCode::kInvalidArgument);
+    auto wrong_angle_type = session->edit().submit(
+        SetEffectParamCommand{clip, rotate_effect, "angle", std::int64_t{45}});
+    EXPECT_FALSE(wrong_angle_type.ok());
+    EXPECT_EQ(wrong_angle_type.status().code(), base::ErrorCode::kInvalidArgument);
+    auto bad_center = session->edit().submit(
+        SetEffectParamCommand{clip, rotate_effect, "center_x", 1.5F});
+    EXPECT_FALSE(bad_center.ok());
+    EXPECT_EQ(bad_center.status().code(), base::ErrorCode::kInvalidArgument);
+    auto bad_amount = session->edit().submit(
+        SetEffectParamCommand{clip, grayscale_effect, "amount", 1.5F});
+    EXPECT_FALSE(bad_amount.ok());
+    EXPECT_EQ(bad_amount.status().code(), base::ErrorCode::kInvalidArgument);
+    auto wrong_seed_type = session->edit().submit(
+        SetEffectParamCommand{clip, starlight_effect, "seed", 3.0F});
+    EXPECT_FALSE(wrong_seed_type.ok());
+    EXPECT_EQ(wrong_seed_type.status().code(), base::ErrorCode::kInvalidArgument);
+    ASSERT_TRUE(session->edit()
+                    .submit(SetEffectParamCommand{clip, starlight_effect, "seed",
+                                                  std::int64_t{9}})
+                    .ok());
+    auto bad_density = session->edit().submit(
+        SetEffectParamCommand{clip, starlight_effect, "density", 2.0F});
+    EXPECT_FALSE(bad_density.ok());
+    EXPECT_EQ(bad_density.status().code(), base::ErrorCode::kInvalidArgument);
+
+    SetEffectKeyframeCommand rotate_keys;
+    rotate_keys.clip = clip;
+    rotate_keys.effect = rotate_effect;
+    rotate_keys.param = "angle";
+    rotate_keys.keyframes = {{0, -360.0F, InterpType::Linear},
+                             {10, 360.0F, InterpType::Linear}};
+    auto rotate_keys_result = session->edit().submit(rotate_keys);
+    ASSERT_TRUE(rotate_keys_result.ok()) << rotate_keys_result.status().message();
+
+    SetEffectKeyframeCommand bad_keys = rotate_keys;
+    bad_keys.keyframes = {{0, 0.0F, InterpType::Linear},
+                          {10, 400.0F, InterpType::Linear}};
+    auto bad_keys_result = session->edit().submit(bad_keys);
+    EXPECT_FALSE(bad_keys_result.ok());
+    EXPECT_EQ(bad_keys_result.status().code(), base::ErrorCode::kInvalidArgument);
+
+    SetEffectKeyframeCommand color_keys;
+    color_keys.clip = clip;
+    color_keys.effect = starlight_effect;
+    color_keys.param = "color";
+    color_keys.keyframes = {{0, 0.0F, InterpType::Linear}};
+    auto color_keys_result = session->edit().submit(color_keys);
+    EXPECT_FALSE(color_keys_result.ok());
+    EXPECT_EQ(color_keys_result.status().code(), base::ErrorCode::kInvalidArgument);
+
+    SetEffectKeyframeCommand seed_keys;
+    seed_keys.clip = clip;
+    seed_keys.effect = starlight_effect;
+    seed_keys.param = "seed";
+    seed_keys.keyframes = {{0, 0.0F, InterpType::Linear}};
+    auto seed_keys_result = session->edit().submit(seed_keys);
+    EXPECT_FALSE(seed_keys_result.ok());
+    EXPECT_EQ(seed_keys_result.status().code(), base::ErrorCode::kInvalidArgument);
+
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok()) << snapshot.status().message();
+    const TrackSnapshot* video_track = nullptr;
+    const TrackSnapshot* effect_track = nullptr;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.id == v1) {
+            video_track = &track;
+        } else if (track.id == rotate_track_id) {
+            effect_track = &track;
+        }
+    }
+    ASSERT_NE(video_track, nullptr);
+    ASSERT_NE(effect_track, nullptr);
+    EXPECT_EQ(effect_track->kind, TrackKind::Effect);
+    ASSERT_EQ(effect_track->effects.size(), 1U);
+    EXPECT_EQ(effect_track->effects[0].type, EffectType::Rotate);
+    const auto track_angle = effect_track->effects[0].params.constants.find("angle");
+    ASSERT_NE(track_angle, effect_track->effects[0].params.constants.end());
+    ASSERT_TRUE(std::holds_alternative<float>(track_angle->second));
+    EXPECT_FLOAT_EQ(std::get<float>(track_angle->second), -180.0F);
+
+    ASSERT_EQ(video_track->clips.size(), 1U);
+    const ClipSnapshot& clip_snapshot = video_track->clips[0];
+    ASSERT_EQ(clip_snapshot.effects.size(), 3U);
+    const EffectSnapshot* grayscale_snapshot = nullptr;
+    const EffectSnapshot* starlight_snapshot = nullptr;
+    const EffectSnapshot* rotate_snapshot = nullptr;
+    for (const EffectSnapshot& effect : clip_snapshot.effects) {
+        if (effect.type == EffectType::Grayscale) {
+            grayscale_snapshot = &effect;
+        } else if (effect.type == EffectType::Starlight) {
+            starlight_snapshot = &effect;
+        } else if (effect.type == EffectType::Rotate) {
+            rotate_snapshot = &effect;
+        }
+    }
+    ASSERT_NE(grayscale_snapshot, nullptr);
+    ASSERT_NE(starlight_snapshot, nullptr);
+    ASSERT_NE(rotate_snapshot, nullptr);
+    ASSERT_TRUE(starlight_snapshot->params.constants.contains("seed"));
+    const auto& seed_value = starlight_snapshot->params.constants.at("seed");
+    ASSERT_TRUE(std::holds_alternative<std::int64_t>(seed_value));
+    EXPECT_EQ(std::get<std::int64_t>(seed_value), 9);
+    ASSERT_TRUE(starlight_snapshot->params.constants.contains("intensity"));
+    const auto& intensity = starlight_snapshot->params.constants.at("intensity");
+    ASSERT_TRUE(std::holds_alternative<float>(intensity));
+    EXPECT_FLOAT_EQ(std::get<float>(intensity), 1.2F);
+    const auto& starlight_color = starlight_snapshot->params.constants.at("color");
+    ASSERT_TRUE(std::holds_alternative<std::string>(starlight_color));
+    EXPECT_EQ(std::get<std::string>(starlight_color), "#aabbcc");
+    ASSERT_EQ(rotate_snapshot->params.tracks.count("angle"), 1U);
+    EXPECT_EQ(rotate_snapshot->params.tracks.at("angle").size(), 2U);
 }
 
 TEST(PublicApiTest, PreviewTransactionKeepsFormalVersionUntilCommit) {

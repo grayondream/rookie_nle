@@ -161,6 +161,84 @@ std::vector<std::uint8_t> make_legacy_v2_payload() {
     return make_timeline_bytes(2, payload.finish());
 }
 
+std::vector<std::uint8_t> make_legacy_v3_payload() {
+    ByteWriter payload;
+    const UUID128 timeline_id = generate_uuid_v7();
+    payload.u64(timeline_id.hi);
+    payload.u64(timeline_id.lo);
+    payload.string("legacy-v3-project");
+    payload.i64(30);
+    payload.i64(1);
+    payload.u32(1920);
+    payload.u32(1080);
+    payload.u32(48000);
+    payload.u64(9);
+    payload.u32(1);
+    const UUID128 track_id = generate_uuid_v7();
+    payload.u64(track_id.hi);
+    payload.u64(track_id.lo);
+    payload.u32(static_cast<std::uint32_t>(TrackKind::Video));
+    payload.i64(1);
+    payload.boolean(true);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.string("V1");
+    payload.u8(0);
+    payload.u32(static_cast<std::uint32_t>(TrackLinkState::None));
+    payload.u8(0);
+    payload.u32(0);
+    payload.u32(1);
+    const UUID128 clip_id = generate_uuid_v7();
+    payload.u64(clip_id.hi);
+    payload.u64(clip_id.lo);
+    payload.string("legacy v3 clip");
+    payload.u8(0);
+    const UUID128 media_id = generate_uuid_v7();
+    payload.u64(media_id.hi);
+    payload.u64(media_id.lo);
+    payload.string("media/legacy_v3.mov");
+    payload.u64(1024);
+    payload.i64(2048);
+    payload.u64(0x55ULL);
+    payload.u32(0);
+    payload.u32(1920);
+    payload.u32(1080);
+    payload.u32(static_cast<std::uint32_t>(PixelFormat::RGBA8Unorm));
+    payload.u32(48000);
+    payload.boolean(false);
+    payload.i64(30);
+    payload.i64(1);
+    payload.i64(0);
+    payload.i64(60);
+    payload.i64(0);
+    payload.i64(60);
+    payload.i64(1);
+    payload.i64(1);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.boolean(false);
+    payload.u32(2);
+    const UUID128 brightness_id = generate_uuid_v7();
+    payload.u64(brightness_id.hi);
+    payload.u64(brightness_id.lo);
+    payload.u32(static_cast<std::uint32_t>(EffectType::Brightness));
+    payload.i64(0);
+    payload.i64(0);
+    payload.u32(0);
+    payload.u32(0);
+    const UUID128 scale_id = generate_uuid_v7();
+    payload.u64(scale_id.hi);
+    payload.u64(scale_id.lo);
+    payload.u32(static_cast<std::uint32_t>(EffectType::Scale));
+    payload.i64(0);
+    payload.i64(0);
+    payload.u32(0);
+    payload.u32(0);
+    payload.u32(0);
+    return make_timeline_bytes(3, payload.finish());
+}
+
 base::Result<std::int64_t> read_user_version(const std::filesystem::path& path) {
     constexpr int kSqliteRow = 100;
     constexpr int kOpenReadWrite = 0x00000002;
@@ -358,6 +436,88 @@ TEST(TimelineSerializerTest, LoadsLegacySchemaV2WithoutHierarchyFields) {
     EXPECT_TRUE(track.effects.empty());
     ASSERT_EQ(track.clips.size(), 1U);
     EXPECT_EQ(track.clips.front().name, "legacy clip");
+}
+
+TEST(TimelineSerializerTest, RoundTripsNewEffectTypes) {
+    Timeline timeline;
+    timeline.id = generate_uuid_v7();
+    timeline.project_frame_rate = Rational{30, 1};
+
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    video.layer = 0;
+    video.name = "V1";
+
+    Clip clip;
+    clip.id = generate_uuid_v7();
+    clip.name = "Effects";
+    MediaRef media;
+    media.path = "media/effects.mov";
+    clip.source = media;
+    clip.source_frame_rate = Rational{30, 1};
+    clip.source_range = FrameRange{0, 30};
+    clip.timeline_range = FrameRange{0, 30};
+    const std::vector<EffectType> types = {
+        EffectType::Scale, EffectType::Rotate, EffectType::Grayscale,
+        EffectType::Starlight};
+    for (const EffectType type : types) {
+        Effect effect;
+        effect.id = generate_uuid_v7();
+        effect.type = type;
+        effect.params.set("amount", 0.5F);
+        clip.effects.push_back(effect);
+    }
+    Effect starlight;
+    starlight.id = generate_uuid_v7();
+    starlight.type = EffectType::Starlight;
+    starlight.params.set("density", 0.25F);
+    starlight.params.set("size", 0.1F);
+    starlight.params.set("intensity", 2.0F);
+    starlight.params.set("twinkle_speed", 3.0F);
+    starlight.params.set("color", std::string("#fff4c2"));
+    starlight.params.set("seed", std::int64_t{42});
+    KeyframeTrack angle;
+    angle.keys.push_back(Keyframe{0, -90.0F, InterpType::Linear});
+    angle.keys.push_back(Keyframe{30, 90.0F, InterpType::Bezier});
+    starlight.params.set_track("angle", angle);
+    clip.effects.push_back(starlight);
+    video.clips.push_back(clip);
+    timeline.tracks.push_back(video);
+
+    Track effect_track;
+    effect_track.id = generate_uuid_v7();
+    effect_track.kind = TrackKind::Effect;
+    effect_track.layer = 1;
+    effect_track.name = "F1";
+    effect_track.parent_id = video.id;
+    for (const EffectType type : types) {
+        Effect effect;
+        effect.id = generate_uuid_v7();
+        effect.type = type;
+        effect.params.set("seed", std::int64_t{3});
+        effect_track.effects.push_back(effect);
+    }
+    timeline.tracks.push_back(effect_track);
+    ASSERT_TRUE(timeline.validate().ok());
+
+    const auto bytes = serialize_timeline(timeline);
+    ASSERT_TRUE(bytes.ok()) << bytes.status().message();
+    auto decoded = deserialize_timeline(bytes.value());
+    ASSERT_TRUE(decoded.ok()) << decoded.status().message();
+    EXPECT_EQ(decoded.value(), timeline);
+    const auto again = serialize_timeline(decoded.value());
+    ASSERT_TRUE(again.ok());
+    EXPECT_EQ(again.value(), bytes.value());
+
+    auto legacy = deserialize_timeline(make_legacy_v3_payload());
+    ASSERT_TRUE(legacy.ok()) << legacy.status().message();
+    ASSERT_EQ(legacy.value().tracks.size(), 1U);
+    const Track& legacy_track = legacy.value().tracks.front();
+    ASSERT_EQ(legacy_track.clips.size(), 1U);
+    ASSERT_EQ(legacy_track.clips.front().effects.size(), 2U);
+    EXPECT_EQ(legacy_track.clips.front().effects[0].type, EffectType::Brightness);
+    EXPECT_EQ(legacy_track.clips.front().effects[1].type, EffectType::Scale);
 }
 
 TEST(TimelineSerializerTest, RejectsNewerSchemaVersion) {
