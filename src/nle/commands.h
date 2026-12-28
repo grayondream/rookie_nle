@@ -126,6 +126,17 @@ struct SplitClipCommand {
     bool operator==(const SplitClipCommand&) const noexcept = default;
 };
 
+struct CopyClipCommand {
+    ClipId clip{};
+    std::optional<TrackId> target_track{};
+    std::optional<FrameNumber> start{};
+    bool copy_effects{true};
+    bool copy_transitions{true};
+    bool link_audio{true};
+
+    bool operator==(const CopyClipCommand&) const noexcept = default;
+};
+
 struct SetClipNameCommand {
     ClipId clip{};
     std::string name{};
@@ -305,6 +316,7 @@ using EditCommand = std::variant<
     MoveClipCommand,
     TrimClipCommand,
     SplitClipCommand,
+    CopyClipCommand,
     SetClipNameCommand,
     SetClipSpeedCommand,
     ReplaceClipSourceCommand,

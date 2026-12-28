@@ -178,6 +178,64 @@ MediaId import_dummy_media(NleSession& session, const std::filesystem::path& pat
     return id;
 }
 
+bool contains_id(const std::vector<UUID128>& ids, const UUID128& id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+const TrackSnapshot* find_track_snapshot(const TimelineSnapshot& snapshot,
+                                         const TrackId& id) {
+    for (const TrackSnapshot& track : snapshot.tracks) {
+        if (track.id == id) {
+            return &track;
+        }
+    }
+    return nullptr;
+}
+
+const ClipSnapshot* find_clip_snapshot(const TimelineSnapshot& snapshot, const ClipId& id) {
+    for (const TrackSnapshot& track : snapshot.tracks) {
+        for (const ClipSnapshot& clip : track.clips) {
+            if (clip.id == id) {
+                return &clip;
+            }
+        }
+    }
+    return nullptr;
+}
+
+struct LinkedClipSession {
+    std::unique_ptr<NleSession> session;
+    TempDir directory;
+    MediaId media{};
+    TrackId v1{};
+    TrackId audio_track{};
+    ClipId video_clip{};
+    ClipId audio_clip{};
+};
+
+void build_linked_clips(LinkedClipSession& sample, FrameRange range) {
+    const auto wav_path = sample.directory.path() / "audio.wav";
+    write_test_wav(wav_path, 48000, 2, 4800);
+    sample.session = open_empty_session();
+    ASSERT_NE(sample.session, nullptr);
+    sample.media = import_dummy_media(*sample.session, wav_path);
+    auto v1 = sample.session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"});
+    ASSERT_TRUE(v1.ok()) << v1.status().message();
+    sample.v1 = v1.value().affected[0];
+    InsertClipCommand insert;
+    insert.track = sample.v1;
+    insert.media = sample.media;
+    insert.timeline_range = range;
+    insert.source_range = FrameRange{0, range.duration};
+    insert.name = "Clip";
+    auto inserted = sample.session->edit().submit(insert);
+    ASSERT_TRUE(inserted.ok()) << inserted.status().message();
+    ASSERT_EQ(inserted.value().affected.size(), 3U);
+    sample.video_clip = inserted.value().affected[0];
+    sample.audio_track = inserted.value().affected[1];
+    sample.audio_clip = inserted.value().affected[2];
+}
+
 TEST(PublicApiTest, OpensEmptySessionAndExposesProjectState) {
     auto session = open_empty_session();
     ASSERT_NE(session, nullptr);
@@ -2463,6 +2521,537 @@ TEST(PublicApiTest, LayoutExpandableReflectsVisibleChildrenOnly) {
     ASSERT_TRUE(all_layout.ok()) << all_layout.status().message();
     ASSERT_EQ(all_layout.value().rows.size(), 2U);
     EXPECT_TRUE(all_layout.value().rows[0].expandable);
+}
+
+TEST(PublicApiTest, CopiesClipWithNewIdsEffectsTransitionsAndLinkedAudio) {
+    LinkedClipSession sample;
+    build_linked_clips(sample, FrameRange{0, 10});
+    auto& session = sample.session;
+    const TrackId v2 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V2"}).value().affected[0];
+
+    AddEffectCommand video_effect;
+    video_effect.clip = sample.video_clip;
+    video_effect.type = EffectType::Brightness;
+    video_effect.params["brightness"] = 0.4F;
+    video_effect.active_range = FrameRange{2, 4};
+    auto video_effect_result = session->edit().submit(video_effect);
+    ASSERT_TRUE(video_effect_result.ok()) << video_effect_result.status().message();
+    const EffectId video_effect_id = video_effect_result.value().affected[0];
+    SetEffectKeyframeCommand video_keys;
+    video_keys.clip = sample.video_clip;
+    video_keys.effect = video_effect_id;
+    video_keys.param = "brightness";
+    video_keys.keyframes = {{2, 0.2F, InterpType::Linear}, {5, 0.8F, InterpType::Linear}};
+    ASSERT_TRUE(session->edit().submit(video_keys).ok());
+    AddTransitionCommand video_transition;
+    video_transition.clip = sample.video_clip;
+    video_transition.duration = 3;
+    auto video_transition_result = session->edit().submit(video_transition);
+    ASSERT_TRUE(video_transition_result.ok());
+    const TransitionId video_transition_id = video_transition_result.value().affected[0];
+
+    AddEffectCommand audio_effect;
+    audio_effect.clip = sample.audio_clip;
+    audio_effect.type = EffectType::Invert;
+    audio_effect.active_range = FrameRange{1, 5};
+    auto audio_effect_result = session->edit().submit(audio_effect);
+    ASSERT_TRUE(audio_effect_result.ok()) << audio_effect_result.status().message();
+    const EffectId audio_effect_id = audio_effect_result.value().affected[0];
+    SetEffectKeyframeCommand audio_keys;
+    audio_keys.clip = sample.audio_clip;
+    audio_keys.effect = audio_effect_id;
+    audio_keys.param = "amount";
+    audio_keys.keyframes = {{1, 0.2F, InterpType::Linear}, {4, 0.9F, InterpType::Linear}};
+    ASSERT_TRUE(session->edit().submit(audio_keys).ok());
+    AddTransitionCommand audio_transition;
+    audio_transition.clip = sample.audio_clip;
+    audio_transition.duration = 2;
+    auto audio_transition_result = session->edit().submit(audio_transition);
+    ASSERT_TRUE(audio_transition_result.ok());
+    const TransitionId audio_transition_id = audio_transition_result.value().affected[0];
+
+    auto copied = session->edit().submit(CopyClipCommand{sample.video_clip});
+    ASSERT_TRUE(copied.ok()) << copied.status().message();
+    ASSERT_EQ(copied.value().affected.size(), 6U);
+    const ClipId video_copy = copied.value().affected[0];
+    const ClipId audio_copy = copied.value().affected[1];
+    const EffectId video_effect_copy = copied.value().affected[2];
+    const TransitionId video_transition_copy = copied.value().affected[3];
+    const EffectId audio_effect_copy = copied.value().affected[4];
+    const TransitionId audio_transition_copy = copied.value().affected[5];
+    EXPECT_NE(video_copy, sample.video_clip);
+    EXPECT_NE(audio_copy, sample.audio_clip);
+    EXPECT_NE(video_effect_copy, video_effect_id);
+    EXPECT_NE(video_transition_copy, video_transition_id);
+    EXPECT_NE(audio_effect_copy, audio_effect_id);
+    EXPECT_NE(audio_transition_copy, audio_transition_id);
+
+    auto copied_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(copied_snapshot.ok());
+    const ClipSnapshot* video_copy_snapshot =
+        find_clip_snapshot(copied_snapshot.value(), video_copy);
+    ASSERT_NE(video_copy_snapshot, nullptr);
+    EXPECT_EQ(video_copy_snapshot->track_id, sample.v1);
+    EXPECT_EQ(video_copy_snapshot->name, "Clip");
+    EXPECT_EQ(video_copy_snapshot->timeline_range, (FrameRange{10, 10}));
+    EXPECT_EQ(video_copy_snapshot->source_range, (FrameRange{0, 10}));
+    EXPECT_EQ(video_copy_snapshot->speed, (Rational{1, 1}));
+    ASSERT_EQ(video_copy_snapshot->effects.size(), 1U);
+    EXPECT_EQ(video_copy_snapshot->effects[0].id, video_effect_copy);
+    EXPECT_EQ(video_copy_snapshot->effects[0].type, EffectType::Brightness);
+    EXPECT_EQ(video_copy_snapshot->effects[0].active_range, (FrameRange{12, 4}));
+    ASSERT_EQ(video_copy_snapshot->effects[0].params.tracks.count("brightness"), 1U);
+    const auto& copied_video_keys =
+        video_copy_snapshot->effects[0].params.tracks.at("brightness");
+    ASSERT_EQ(copied_video_keys.size(), 2U);
+    EXPECT_EQ(copied_video_keys[0].frame, 12);
+    EXPECT_EQ(copied_video_keys[1].frame, 15);
+    ASSERT_EQ(video_copy_snapshot->transitions.size(), 1U);
+    EXPECT_EQ(video_copy_snapshot->transitions[0].id, video_transition_copy);
+    EXPECT_EQ(video_copy_snapshot->transitions[0].duration, 3);
+
+    const ClipSnapshot* source_video_snapshot =
+        find_clip_snapshot(copied_snapshot.value(), sample.video_clip);
+    ASSERT_NE(source_video_snapshot, nullptr);
+    ASSERT_EQ(source_video_snapshot->effects.size(), 1U);
+    EXPECT_EQ(source_video_snapshot->effects[0].active_range, (FrameRange{2, 4}));
+    const auto& source_video_keys =
+        source_video_snapshot->effects[0].params.tracks.at("brightness");
+    ASSERT_EQ(source_video_keys.size(), 2U);
+    EXPECT_EQ(source_video_keys[0].frame, 2);
+    EXPECT_EQ(source_video_keys[1].frame, 5);
+
+    const ClipSnapshot* audio_copy_snapshot =
+        find_clip_snapshot(copied_snapshot.value(), audio_copy);
+    ASSERT_NE(audio_copy_snapshot, nullptr);
+    EXPECT_EQ(audio_copy_snapshot->track_id, sample.audio_track);
+    EXPECT_EQ(audio_copy_snapshot->name, "Clip");
+    EXPECT_EQ(audio_copy_snapshot->timeline_range, (FrameRange{10, 10}));
+    EXPECT_EQ(audio_copy_snapshot->source_range, (FrameRange{0, 10}));
+    EXPECT_EQ(audio_copy_snapshot->speed, (Rational{1, 1}));
+    ASSERT_EQ(audio_copy_snapshot->effects.size(), 1U);
+    EXPECT_EQ(audio_copy_snapshot->effects[0].id, audio_effect_copy);
+    EXPECT_EQ(audio_copy_snapshot->effects[0].type, EffectType::Invert);
+    EXPECT_EQ(audio_copy_snapshot->effects[0].active_range, (FrameRange{11, 5}));
+    ASSERT_EQ(audio_copy_snapshot->effects[0].params.tracks.count("amount"), 1U);
+    const auto& copied_audio_keys =
+        audio_copy_snapshot->effects[0].params.tracks.at("amount");
+    ASSERT_EQ(copied_audio_keys.size(), 2U);
+    EXPECT_EQ(copied_audio_keys[0].frame, 11);
+    EXPECT_EQ(copied_audio_keys[1].frame, 14);
+    ASSERT_EQ(audio_copy_snapshot->transitions.size(), 1U);
+    EXPECT_EQ(audio_copy_snapshot->transitions[0].id, audio_transition_copy);
+    EXPECT_EQ(audio_copy_snapshot->transitions[0].duration, 2);
+
+    const TimelineVersion before_conflict = session->state().timeline_version;
+    auto conflict = session->edit().submit(CopyClipCommand{sample.video_clip, sample.v1, 5});
+    EXPECT_FALSE(conflict.ok());
+    EXPECT_EQ(conflict.status().code(), base::ErrorCode::kInvalidArgument);
+    auto wrong_kind =
+        session->edit().submit(CopyClipCommand{sample.video_clip, sample.audio_track, 40});
+    EXPECT_FALSE(wrong_kind.ok());
+    EXPECT_EQ(wrong_kind.status().code(), base::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(session->state().timeline_version, before_conflict);
+
+    CopyClipCommand to_v2{sample.video_clip, v2, 40};
+    auto copied_v2 = session->edit().submit(to_v2);
+    ASSERT_TRUE(copied_v2.ok()) << copied_v2.status().message();
+    ASSERT_EQ(copied_v2.value().affected.size(), 7U);
+    const ClipId video_copy_v2 = copied_v2.value().affected[0];
+    const TrackId audio_track_v2 = copied_v2.value().affected[1];
+    const ClipId audio_copy_v2 = copied_v2.value().affected[2];
+    EXPECT_NE(audio_track_v2, sample.audio_track);
+    EXPECT_NE(copied_v2.value().affected[3], video_effect_id);
+    EXPECT_NE(copied_v2.value().affected[4], video_transition_id);
+    EXPECT_NE(copied_v2.value().affected[5], audio_effect_id);
+    EXPECT_NE(copied_v2.value().affected[6], audio_transition_id);
+    auto v2_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(v2_snapshot.ok());
+    const TrackSnapshot* v2_track = find_track_snapshot(v2_snapshot.value(), v2);
+    ASSERT_NE(v2_track, nullptr);
+    const TrackSnapshot* v2_audio_track =
+        find_track_snapshot(v2_snapshot.value(), audio_track_v2);
+    ASSERT_NE(v2_audio_track, nullptr);
+    EXPECT_EQ(v2_audio_track->kind, TrackKind::Audio);
+    EXPECT_EQ(v2_audio_track->parent_id, std::optional<TrackId>{v2});
+    EXPECT_EQ(v2_audio_track->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(v2_audio_track->linked_track_id, std::optional<TrackId>{v2});
+    const ClipSnapshot* video_copy_v2_snapshot =
+        find_clip_snapshot(v2_snapshot.value(), video_copy_v2);
+    ASSERT_NE(video_copy_v2_snapshot, nullptr);
+    EXPECT_EQ(video_copy_v2_snapshot->track_id, v2);
+    EXPECT_EQ(video_copy_v2_snapshot->timeline_range, (FrameRange{40, 10}));
+    ASSERT_EQ(video_copy_v2_snapshot->effects.size(), 1U);
+    EXPECT_EQ(video_copy_v2_snapshot->effects[0].active_range, (FrameRange{42, 4}));
+    const ClipSnapshot* audio_copy_v2_snapshot =
+        find_clip_snapshot(v2_snapshot.value(), audio_copy_v2);
+    ASSERT_NE(audio_copy_v2_snapshot, nullptr);
+    EXPECT_EQ(audio_copy_v2_snapshot->track_id, audio_track_v2);
+    EXPECT_EQ(audio_copy_v2_snapshot->timeline_range, (FrameRange{40, 10}));
+    ASSERT_EQ(audio_copy_v2_snapshot->effects.size(), 1U);
+    EXPECT_EQ(audio_copy_v2_snapshot->effects[0].active_range, (FrameRange{41, 5}));
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    auto undone = session->timeline().snapshot();
+    ASSERT_TRUE(undone.ok());
+    EXPECT_EQ(find_clip_snapshot(undone.value(), video_copy_v2), nullptr);
+    EXPECT_EQ(find_clip_snapshot(undone.value(), audio_copy_v2), nullptr);
+    EXPECT_EQ(find_track_snapshot(undone.value(), audio_track_v2), nullptr);
+    EXPECT_NE(find_track_snapshot(undone.value(), v2), nullptr);
+    ASSERT_TRUE(session->edit().redo().ok());
+    auto redone = session->timeline().snapshot();
+    ASSERT_TRUE(redone.ok());
+    EXPECT_NE(find_clip_snapshot(redone.value(), video_copy_v2), nullptr);
+    EXPECT_NE(find_clip_snapshot(redone.value(), audio_copy_v2), nullptr);
+    const TrackSnapshot* redone_audio_track =
+        find_track_snapshot(redone.value(), audio_track_v2);
+    ASSERT_NE(redone_audio_track, nullptr);
+    EXPECT_EQ(redone_audio_track->parent_id, std::optional<TrackId>{v2});
+    EXPECT_EQ(redone_audio_track->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(redone_audio_track->linked_track_id, std::optional<TrackId>{v2});
+
+    CopyClipCommand flags_command{sample.video_clip, v2, 60, false, false, false};
+    auto flags_copied = session->edit().submit(flags_command);
+    ASSERT_TRUE(flags_copied.ok()) << flags_copied.status().message();
+    ASSERT_EQ(flags_copied.value().affected.size(), 1U);
+    const ClipId plain_video_copy = flags_copied.value().affected[0];
+    auto flags_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(flags_snapshot.ok());
+    const ClipSnapshot* plain_snapshot =
+        find_clip_snapshot(flags_snapshot.value(), plain_video_copy);
+    ASSERT_NE(plain_snapshot, nullptr);
+    EXPECT_TRUE(plain_snapshot->effects.empty());
+    EXPECT_TRUE(plain_snapshot->transitions.empty());
+    const TrackSnapshot* v2_audio_after_flags =
+        find_track_snapshot(flags_snapshot.value(), audio_track_v2);
+    ASSERT_NE(v2_audio_after_flags, nullptr);
+    EXPECT_EQ(v2_audio_after_flags->clips.size(), 1U);
+
+    CopyClipCommand partial_command{sample.video_clip, v2, 80, false, true, false};
+    auto partial_copied = session->edit().submit(partial_command);
+    ASSERT_TRUE(partial_copied.ok()) << partial_copied.status().message();
+    ASSERT_EQ(partial_copied.value().affected.size(), 2U);
+    const ClipId partial_copy = partial_copied.value().affected[0];
+    auto partial_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(partial_snapshot.ok());
+    const ClipSnapshot* partial_clip =
+        find_clip_snapshot(partial_snapshot.value(), partial_copy);
+    ASSERT_NE(partial_clip, nullptr);
+    EXPECT_TRUE(partial_clip->effects.empty());
+    ASSERT_EQ(partial_clip->transitions.size(), 1U);
+    EXPECT_EQ(partial_clip->transitions[0].id, partial_copied.value().affected[1]);
+    EXPECT_EQ(partial_clip->transitions[0].duration, 3);
+    const TrackSnapshot* v2_audio_after_partial =
+        find_track_snapshot(partial_snapshot.value(), audio_track_v2);
+    ASSERT_NE(v2_audio_after_partial, nullptr);
+    EXPECT_EQ(v2_audio_after_partial->clips.size(), 1U);
+}
+
+TEST(PublicApiTest, SplitsAndMovesClipWithLinkedAudioAtomically) {
+    LinkedClipSession sample;
+    build_linked_clips(sample, FrameRange{0, 10});
+    auto& session = sample.session;
+
+    InsertClipCommand extra_audio;
+    extra_audio.track = sample.audio_track;
+    extra_audio.media = sample.media;
+    extra_audio.timeline_range = FrameRange{20, 5};
+    extra_audio.source_range = FrameRange{0, 5};
+    extra_audio.link_audio = false;
+    auto extra = session->edit().submit(extra_audio);
+    ASSERT_TRUE(extra.ok()) << extra.status().message();
+    const ClipId extra_audio_clip = extra.value().affected[0];
+
+    const TimelineVersion before_conflict = session->state().timeline_version;
+    auto audio_conflict = session->edit().submit(MoveClipCommand{sample.video_clip, 20});
+    EXPECT_FALSE(audio_conflict.ok());
+    EXPECT_EQ(audio_conflict.status().code(), base::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(session->state().timeline_version, before_conflict);
+    auto unchanged = session->timeline().snapshot();
+    ASSERT_TRUE(unchanged.ok());
+    const ClipSnapshot* video_unchanged =
+        find_clip_snapshot(unchanged.value(), sample.video_clip);
+    ASSERT_NE(video_unchanged, nullptr);
+    EXPECT_EQ(video_unchanged->timeline_range, (FrameRange{0, 10}));
+    const ClipSnapshot* audio_unchanged =
+        find_clip_snapshot(unchanged.value(), sample.audio_clip);
+    ASSERT_NE(audio_unchanged, nullptr);
+    EXPECT_EQ(audio_unchanged->timeline_range, (FrameRange{0, 10}));
+    const ClipSnapshot* extra_unchanged =
+        find_clip_snapshot(unchanged.value(), extra_audio_clip);
+    ASSERT_NE(extra_unchanged, nullptr);
+    EXPECT_EQ(extra_unchanged->timeline_range, (FrameRange{20, 5}));
+
+    auto split = session->edit().submit(SplitClipCommand{sample.video_clip, 4});
+    ASSERT_TRUE(split.ok()) << split.status().message();
+    ASSERT_EQ(split.value().affected.size(), 4U);
+    EXPECT_EQ(split.value().affected[0], sample.video_clip);
+    const ClipId video_right = split.value().affected[1];
+    EXPECT_EQ(split.value().affected[2], sample.audio_clip);
+    const ClipId audio_right = split.value().affected[3];
+    EXPECT_FALSE(video_right.is_nil());
+    EXPECT_FALSE(audio_right.is_nil());
+    auto split_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(split_snapshot.ok());
+    const ClipSnapshot* video_left =
+        find_clip_snapshot(split_snapshot.value(), sample.video_clip);
+    const ClipSnapshot* video_right_clip =
+        find_clip_snapshot(split_snapshot.value(), video_right);
+    ASSERT_NE(video_left, nullptr);
+    ASSERT_NE(video_right_clip, nullptr);
+    EXPECT_EQ(video_left->timeline_range, (FrameRange{0, 4}));
+    EXPECT_EQ(video_right_clip->timeline_range, (FrameRange{4, 6}));
+    const ClipSnapshot* audio_left =
+        find_clip_snapshot(split_snapshot.value(), sample.audio_clip);
+    const ClipSnapshot* audio_right_clip =
+        find_clip_snapshot(split_snapshot.value(), audio_right);
+    ASSERT_NE(audio_left, nullptr);
+    ASSERT_NE(audio_right_clip, nullptr);
+    EXPECT_EQ(audio_left->timeline_range, (FrameRange{0, 4}));
+    EXPECT_EQ(audio_right_clip->timeline_range, (FrameRange{4, 6}));
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    auto undone = session->timeline().snapshot();
+    ASSERT_TRUE(undone.ok());
+    EXPECT_EQ(find_clip_snapshot(undone.value(), video_right), nullptr);
+    EXPECT_EQ(find_clip_snapshot(undone.value(), audio_right), nullptr);
+    ASSERT_NE(find_clip_snapshot(undone.value(), sample.video_clip), nullptr);
+    ASSERT_NE(find_clip_snapshot(undone.value(), sample.audio_clip), nullptr);
+    ASSERT_TRUE(session->edit().redo().ok());
+    auto redone = session->timeline().snapshot();
+    ASSERT_TRUE(redone.ok());
+    const ClipSnapshot* redone_video_right =
+        find_clip_snapshot(redone.value(), video_right);
+    const ClipSnapshot* redone_audio_right =
+        find_clip_snapshot(redone.value(), audio_right);
+    ASSERT_NE(redone_video_right, nullptr);
+    ASSERT_NE(redone_audio_right, nullptr);
+    EXPECT_EQ(redone_video_right->timeline_range, (FrameRange{4, 6}));
+    EXPECT_EQ(redone_audio_right->timeline_range, (FrameRange{4, 6}));
+
+    auto moved = session->edit().submit(MoveClipCommand{video_right, 30});
+    ASSERT_TRUE(moved.ok()) << moved.status().message();
+    ASSERT_EQ(moved.value().affected.size(), 2U);
+    EXPECT_EQ(moved.value().affected[0], video_right);
+    EXPECT_EQ(moved.value().affected[1], audio_right);
+    auto moved_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(moved_snapshot.ok());
+    const ClipSnapshot* moved_video =
+        find_clip_snapshot(moved_snapshot.value(), video_right);
+    const ClipSnapshot* moved_audio =
+        find_clip_snapshot(moved_snapshot.value(), audio_right);
+    ASSERT_NE(moved_video, nullptr);
+    ASSERT_NE(moved_audio, nullptr);
+    EXPECT_EQ(moved_video->timeline_range, (FrameRange{30, 6}));
+    EXPECT_EQ(moved_audio->timeline_range, (FrameRange{30, 6}));
+    ASSERT_TRUE(session->edit().undo().ok());
+    auto unmoved = session->timeline().snapshot();
+    ASSERT_TRUE(unmoved.ok());
+    const ClipSnapshot* unmoved_video =
+        find_clip_snapshot(unmoved.value(), video_right);
+    const ClipSnapshot* unmoved_audio =
+        find_clip_snapshot(unmoved.value(), audio_right);
+    ASSERT_NE(unmoved_video, nullptr);
+    ASSERT_NE(unmoved_audio, nullptr);
+    EXPECT_EQ(unmoved_video->timeline_range, (FrameRange{4, 6}));
+    EXPECT_EQ(unmoved_audio->timeline_range, (FrameRange{4, 6}));
+
+    ASSERT_TRUE(session->edit().undo().ok());
+    auto audio_split = session->edit().submit(SplitClipCommand{sample.audio_clip, 3});
+    ASSERT_TRUE(audio_split.ok()) << audio_split.status().message();
+    ASSERT_EQ(audio_split.value().affected.size(), 2U);
+    EXPECT_EQ(audio_split.value().affected[0], sample.audio_clip);
+    auto audio_split_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(audio_split_snapshot.ok());
+    const TrackSnapshot* video_track_snapshot =
+        find_track_snapshot(audio_split_snapshot.value(), sample.v1);
+    ASSERT_NE(video_track_snapshot, nullptr);
+    ASSERT_EQ(video_track_snapshot->clips.size(), 1U);
+    EXPECT_EQ(video_track_snapshot->clips[0].id, sample.video_clip);
+    ASSERT_TRUE(session->edit().undo().ok());
+    auto audio_move = session->edit().submit(MoveClipCommand{sample.audio_clip, 40});
+    ASSERT_TRUE(audio_move.ok()) << audio_move.status().message();
+    ASSERT_EQ(audio_move.value().affected.size(), 1U);
+    EXPECT_EQ(audio_move.value().affected[0], sample.audio_clip);
+    auto audio_move_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(audio_move_snapshot.ok());
+    const ClipSnapshot* video_after_audio_move =
+        find_clip_snapshot(audio_move_snapshot.value(), sample.video_clip);
+    ASSERT_NE(video_after_audio_move, nullptr);
+    EXPECT_EQ(video_after_audio_move->timeline_range, (FrameRange{0, 10}));
+    const ClipSnapshot* moved_audio_only =
+        find_clip_snapshot(audio_move_snapshot.value(), sample.audio_clip);
+    ASSERT_NE(moved_audio_only, nullptr);
+    EXPECT_EQ(moved_audio_only->timeline_range, (FrameRange{40, 10}));
+}
+
+TEST(PublicApiTest, TreeMutationAffectedIncludesDescendants) {
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const TrackId v1 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 0, "V1"}).value().affected[0];
+    const TrackId v2 =
+        session->edit().submit(AddTrackCommand{TrackKind::Video, 1, "V2"}).value().affected[0];
+    auto audio_child_result =
+        session->edit().submit(AddTrackCommand{TrackKind::Audio, 0, "A1", v1});
+    ASSERT_TRUE(audio_child_result.ok()) << audio_child_result.status().message();
+    const TrackId audio_child = audio_child_result.value().affected[0];
+    AddTrackCommand grade_command;
+    grade_command.kind = TrackKind::Effect;
+    grade_command.layer = 1;
+    grade_command.name = "Grade";
+    grade_command.parent = v1;
+    grade_command.effect_type = EffectType::Brightness;
+    auto grade_result = session->edit().submit(grade_command);
+    ASSERT_TRUE(grade_result.ok()) << grade_result.status().message();
+    const TrackId grade = grade_result.value().affected[0];
+    const EffectId grade_effect = grade_result.value().affected[1];
+    session->events().poll_events();
+
+    auto last_event_affected = [&session](EventKind kind) {
+        std::vector<UUID128> affected;
+        for (const Event& event : session->events().poll_events()) {
+            if (event.kind == kind) {
+                affected = event.affected;
+            }
+        }
+        return affected;
+    };
+    const std::vector<TrackId> subtree{v1, audio_child, grade};
+    auto expect_subtree = [&subtree](const std::vector<UUID128>& ids) {
+        for (const TrackId& id : subtree) {
+            EXPECT_TRUE(contains_id(ids, id));
+        }
+    };
+    auto expect_propagated = [&](const EditCommand& command) {
+        auto result = session->edit().submit(command);
+        ASSERT_TRUE(result.ok()) << result.status().message();
+        expect_subtree(result.value().affected);
+        expect_subtree(last_event_affected(EventKind::TimelineChanged));
+    };
+
+    expect_propagated(SetTrackEnabledCommand{v1, false});
+    expect_propagated(SetTrackMutedCommand{v1, true});
+    expect_propagated(SetTrackSoloCommand{v1, true});
+    expect_propagated(SetTrackLockedCommand{v1, true});
+    expect_propagated(RenameTrackCommand{v1, "Renamed"});
+
+    ASSERT_TRUE(session->edit().begin_preview("Tree").ok());
+    auto preview = session->edit().update_preview(SetTrackEnabledCommand{v1, true});
+    ASSERT_TRUE(preview.ok()) << preview.status().message();
+    expect_subtree(preview.value().affected);
+    expect_subtree(last_event_affected(EventKind::PreviewTimelineChanged));
+    ASSERT_TRUE(session->edit().cancel_preview().ok());
+    session->events().poll_events();
+
+    auto moved = session->edit().submit(MoveTrackCommand{v1, 0});
+    ASSERT_TRUE(moved.ok()) << moved.status().message();
+    expect_subtree(moved.value().affected);
+    expect_subtree(last_event_affected(EventKind::TimelineChanged));
+    auto moved_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(moved_snapshot.ok());
+    const TrackSnapshot* moved_audio =
+        find_track_snapshot(moved_snapshot.value(), audio_child);
+    const TrackSnapshot* moved_grade = find_track_snapshot(moved_snapshot.value(), grade);
+    ASSERT_NE(moved_audio, nullptr);
+    ASSERT_NE(moved_grade, nullptr);
+    EXPECT_EQ(moved_audio->layer, 0);
+    EXPECT_EQ(moved_audio->parent_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(moved_grade->layer, 1);
+    EXPECT_EQ(moved_grade->parent_id, std::optional<TrackId>{v1});
+    ASSERT_TRUE(session->edit().undo().ok());
+    session->events().poll_events();
+
+    auto detached = session->edit().submit(DetachAudioTrackCommand{audio_child});
+    ASSERT_TRUE(detached.ok()) << detached.status().message();
+    EXPECT_TRUE(contains_id(detached.value().affected, audio_child));
+    EXPECT_TRUE(contains_id(last_event_affected(EventKind::TimelineChanged), audio_child));
+    auto detached_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(detached_snapshot.ok());
+    const TrackSnapshot* detached_track =
+        find_track_snapshot(detached_snapshot.value(), audio_child);
+    ASSERT_NE(detached_track, nullptr);
+    EXPECT_EQ(detached_track->link_state, TrackLinkState::Detached);
+    EXPECT_EQ(detached_track->linked_track_id, std::optional<TrackId>{v1});
+    ASSERT_TRUE(session->edit().undo().ok());
+    session->events().poll_events();
+    auto restored_detach = session->timeline().snapshot();
+    ASSERT_TRUE(restored_detach.ok());
+    const TrackSnapshot* restored_audio =
+        find_track_snapshot(restored_detach.value(), audio_child);
+    ASSERT_NE(restored_audio, nullptr);
+    EXPECT_EQ(restored_audio->parent_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(restored_audio->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(restored_audio->linked_track_id, std::optional<TrackId>{v1});
+
+    auto attached = session->edit().submit(AttachAudioTrackCommand{audio_child, v2});
+    ASSERT_TRUE(attached.ok()) << attached.status().message();
+    EXPECT_TRUE(contains_id(attached.value().affected, audio_child));
+    EXPECT_TRUE(contains_id(last_event_affected(EventKind::TimelineChanged), audio_child));
+    auto attached_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(attached_snapshot.ok());
+    const TrackSnapshot* attached_track =
+        find_track_snapshot(attached_snapshot.value(), audio_child);
+    ASSERT_NE(attached_track, nullptr);
+    EXPECT_EQ(attached_track->parent_id, std::optional<TrackId>{v2});
+    EXPECT_EQ(attached_track->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(attached_track->linked_track_id, std::optional<TrackId>{v2});
+    ASSERT_TRUE(session->edit().undo().ok());
+    session->events().poll_events();
+
+    auto renamed_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(renamed_snapshot.ok());
+    const TrackSnapshot* renamed_track =
+        find_track_snapshot(renamed_snapshot.value(), v1);
+    ASSERT_NE(renamed_track, nullptr);
+    EXPECT_EQ(renamed_track->name, "Renamed");
+    ASSERT_TRUE(session->edit().undo().ok());
+    session->events().poll_events();
+    auto unrenamed = session->timeline().snapshot();
+    ASSERT_TRUE(unrenamed.ok());
+    const TrackSnapshot* unrenamed_track =
+        find_track_snapshot(unrenamed.value(), v1);
+    ASSERT_NE(unrenamed_track, nullptr);
+    EXPECT_EQ(unrenamed_track->name, "V1");
+    ASSERT_TRUE(session->edit().redo().ok());
+    session->events().poll_events();
+
+    auto removed = session->edit().submit(RemoveTrackCommand{v1});
+    ASSERT_TRUE(removed.ok()) << removed.status().message();
+    expect_subtree(removed.value().affected);
+    expect_subtree(last_event_affected(EventKind::TimelineChanged));
+    auto removed_snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(removed_snapshot.ok());
+    EXPECT_EQ(find_track_snapshot(removed_snapshot.value(), v1), nullptr);
+    EXPECT_EQ(find_track_snapshot(removed_snapshot.value(), audio_child), nullptr);
+    EXPECT_EQ(find_track_snapshot(removed_snapshot.value(), grade), nullptr);
+    EXPECT_NE(find_track_snapshot(removed_snapshot.value(), v2), nullptr);
+    ASSERT_TRUE(session->edit().undo().ok());
+    session->events().poll_events();
+    auto restored_remove = session->timeline().snapshot();
+    ASSERT_TRUE(restored_remove.ok());
+    ASSERT_NE(find_track_snapshot(restored_remove.value(), v1), nullptr);
+    const TrackSnapshot* restored_audio_after_remove =
+        find_track_snapshot(restored_remove.value(), audio_child);
+    ASSERT_NE(restored_audio_after_remove, nullptr);
+    EXPECT_EQ(restored_audio_after_remove->parent_id, std::optional<TrackId>{v1});
+    EXPECT_EQ(restored_audio_after_remove->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(restored_audio_after_remove->linked_track_id,
+              std::optional<TrackId>{v1});
+    const TrackSnapshot* restored_grade =
+        find_track_snapshot(restored_remove.value(), grade);
+    ASSERT_NE(restored_grade, nullptr);
+    EXPECT_EQ(restored_grade->parent_id, std::optional<TrackId>{v1});
+    ASSERT_EQ(restored_grade->effects.size(), 1U);
+    EXPECT_EQ(restored_grade->effects[0].id, grade_effect);
+    ASSERT_TRUE(session->edit().redo().ok());
+    session->events().poll_events();
+    auto redo_removed = session->timeline().snapshot();
+    ASSERT_TRUE(redo_removed.ok());
+    EXPECT_EQ(find_track_snapshot(redo_removed.value(), v1), nullptr);
+    EXPECT_EQ(find_track_snapshot(redo_removed.value(), audio_child), nullptr);
+    EXPECT_EQ(find_track_snapshot(redo_removed.value(), grade), nullptr);
 }
 
 TEST(PublicApiTest, AudioInputKeepsPositionalAggregateFieldOrder) {

@@ -344,6 +344,115 @@ TEST(EditSessionTest, HierarchicalTrackPrimitivesUndoCascadeAndRejectLastTrackEf
     EXPECT_EQ(session.snapshot()->find_track(grade.id)->effects.size(), 1U);
 }
 
+TEST(EditSessionTest, LinkedMovePrimitiveConflictRollsBackTransaction) {
+    Timeline initial;
+    initial.project_frame_rate = Rational{30, 1};
+    EditSession session(initial);
+    Track video_track_value = video_track();
+    ASSERT_TRUE(session.apply(make_add_track(video_track_value)).ok());
+    Track audio;
+    audio.id = generate_uuid_v7();
+    audio.kind = TrackKind::Audio;
+    audio.layer = 0;
+    audio.name = "A1";
+    audio.parent_id = video_track_value.id;
+    audio.link_state = TrackLinkState::Linked;
+    audio.linked_track_id = video_track_value.id;
+    ASSERT_TRUE(session.apply(make_add_track(audio)).ok());
+
+    const Clip video = sample_clip(0, 10);
+    const Clip linked_audio = sample_clip(0, 10);
+    const Clip extra_audio = sample_clip(20, 5);
+    ASSERT_TRUE(session.apply(make_add_clip(video_track_value.id, video)).ok());
+    ASSERT_TRUE(session.apply(make_add_clip(audio.id, linked_audio)).ok());
+    ASSERT_TRUE(session.apply(make_add_clip(audio.id, extra_audio)).ok());
+    const std::uint64_t version = session.version();
+
+    session.begin_transaction("Linked Move");
+    ASSERT_TRUE(session.apply(make_move_clip(video.id, 20)).ok());
+    const auto conflict = session.apply(make_move_clip(linked_audio.id, 20));
+    EXPECT_FALSE(conflict.ok());
+    EXPECT_EQ(conflict.code(), base::ErrorCode::kInvalidArgument);
+    session.rollback_transaction();
+    EXPECT_EQ(session.version(), version);
+    EXPECT_EQ(session.snapshot()->find_clip(video.id)->timeline_range.start, 0);
+    EXPECT_EQ(session.snapshot()->find_clip(linked_audio.id)->timeline_range.start, 0);
+    EXPECT_EQ(session.snapshot()->find_clip(extra_audio.id)->timeline_range.start, 20);
+}
+
+TEST(EditSessionTest, SplitSequenceRestoresLinkedRightIdsAfterRedo) {
+    Timeline initial;
+    initial.project_frame_rate = Rational{30, 1};
+    EditSession session(initial);
+    Track video_track_value = video_track();
+    ASSERT_TRUE(session.apply(make_add_track(video_track_value)).ok());
+    Track audio;
+    audio.id = generate_uuid_v7();
+    audio.kind = TrackKind::Audio;
+    audio.layer = 0;
+    audio.name = "A1";
+    audio.parent_id = video_track_value.id;
+    audio.link_state = TrackLinkState::Linked;
+    audio.linked_track_id = video_track_value.id;
+    ASSERT_TRUE(session.apply(make_add_track(audio)).ok());
+    const Clip video = sample_clip(0, 10);
+    const Clip linked_audio = sample_clip(0, 10);
+    ASSERT_TRUE(session.apply(make_add_clip(video_track_value.id, video)).ok());
+    ASSERT_TRUE(session.apply(make_add_clip(audio.id, linked_audio)).ok());
+    const ClipId video_right = generate_uuid_v7();
+    const ClipId audio_right = generate_uuid_v7();
+
+    session.begin_transaction("Linked Split");
+    ASSERT_TRUE(session.apply(make_split_clip_with_id(video.id, 4, video_right)).ok());
+    ASSERT_TRUE(session.apply(make_split_clip_with_id(linked_audio.id, 4, audio_right)).ok());
+    ASSERT_TRUE(session.commit_transaction().ok());
+    auto snapshot = session.snapshot();
+    ASSERT_NE(snapshot->find_clip(video_right), nullptr);
+    ASSERT_NE(snapshot->find_clip(audio_right), nullptr);
+    EXPECT_EQ(snapshot->find_clip(video_right)->timeline_range, (FrameRange{4, 6}));
+    EXPECT_EQ(snapshot->find_clip(audio_right)->timeline_range, (FrameRange{4, 6}));
+    ASSERT_TRUE(session.undo().ok());
+    EXPECT_EQ(session.snapshot()->find_clip(video_right), nullptr);
+    EXPECT_EQ(session.snapshot()->find_clip(audio_right), nullptr);
+    ASSERT_TRUE(session.redo().ok());
+    snapshot = session.snapshot();
+    ASSERT_NE(snapshot->find_clip(video_right), nullptr);
+    ASSERT_NE(snapshot->find_clip(audio_right), nullptr);
+    EXPECT_EQ(snapshot->find_clip(video_right)->timeline_range, (FrameRange{4, 6}));
+    EXPECT_EQ(snapshot->find_clip(audio_right)->timeline_range, (FrameRange{4, 6}));
+}
+
+TEST(EditSessionTest, SetTrackParentRejectsInvalidParentCycle) {
+    Timeline initial;
+    initial.project_frame_rate = Rational{30, 1};
+    EditSession session(initial);
+    Track video = video_track();
+    ASSERT_TRUE(session.apply(make_add_track(video)).ok());
+    Track audio;
+    audio.id = generate_uuid_v7();
+    audio.kind = TrackKind::Audio;
+    audio.layer = 0;
+    audio.name = "A1";
+    audio.parent_id = video.id;
+    audio.link_state = TrackLinkState::Linked;
+    audio.linked_track_id = video.id;
+    ASSERT_TRUE(session.apply(make_add_track(audio)).ok());
+
+    const auto self_parent = session.apply(make_set_track_parent(audio.id, audio.id));
+    EXPECT_FALSE(self_parent.ok());
+    EXPECT_EQ(self_parent.code(), base::ErrorCode::kInvalidArgument);
+    const auto child_parent = session.apply(make_set_track_parent(video.id, audio.id));
+    EXPECT_FALSE(child_parent.ok());
+    EXPECT_EQ(child_parent.code(), base::ErrorCode::kInvalidArgument);
+    const auto snapshot = session.snapshot();
+    EXPECT_FALSE(snapshot->find_track(video.id)->parent_id.has_value());
+    ASSERT_NE(snapshot->find_track(audio.id)->parent_id, std::nullopt);
+    EXPECT_EQ(*snapshot->find_track(audio.id)->parent_id, video.id);
+    EXPECT_EQ(snapshot->find_track(audio.id)->link_state, TrackLinkState::Linked);
+    EXPECT_EQ(snapshot->find_track(audio.id)->linked_track_id,
+              std::optional<UUID128>{video.id});
+}
+
 TEST(EditSessionTest, NewEditAfterUndoClearsRedo) {
     Timeline initial;
     initial.project_frame_rate = Rational{30, 1};

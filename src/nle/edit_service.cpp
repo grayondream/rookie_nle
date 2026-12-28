@@ -9,6 +9,7 @@
 
 #include "algorithm/algorithm_registry.h"
 #include "nle/session_impl.h"
+#include "timeline/frame_mapping.h"
 
 namespace rookie::nle {
 namespace {
@@ -153,6 +154,147 @@ void collect_descendant_tracks_postorder(const Timeline& timeline, const TrackId
     }
 }
 
+void collect_descendant_track_ids(const Timeline& timeline, const TrackId& id,
+                                  std::vector<TrackId>& out) {
+    for (const Track* child : timeline.track_children(id)) {
+        out.push_back(child->id);
+        collect_descendant_track_ids(timeline, child->id, out);
+    }
+}
+
+void append_track_subtree_affected(const Timeline& timeline, const TrackId& id,
+                                   std::vector<UUID128>& affected) {
+    affected.push_back(id);
+    collect_descendant_track_ids(timeline, id, affected);
+}
+
+const Track* find_linked_audio_track(const Timeline& timeline, const TrackId& video_track_id) {
+    for (const Track& candidate : timeline.tracks) {
+        if (candidate.kind == TrackKind::Audio &&
+            candidate.parent_id.has_value() &&
+            *candidate.parent_id == video_track_id &&
+            candidate.link_state == TrackLinkState::Linked) {
+            return &candidate;
+        }
+    }
+    return nullptr;
+}
+
+bool same_clip_media(const Clip& lhs, const Clip& rhs) {
+    const MediaRef* left_media = lhs.media_source();
+    const MediaRef* right_media = rhs.media_source();
+    if (left_media != nullptr && right_media != nullptr) {
+        return *left_media == *right_media;
+    }
+    if (left_media == nullptr && right_media == nullptr) {
+        const NestedTimeline* left_nested = lhs.nested_source();
+        const NestedTimeline* right_nested = rhs.nested_source();
+        return left_nested != nullptr && right_nested != nullptr &&
+               *left_nested == *right_nested;
+    }
+    return false;
+}
+
+struct LinkedAudioMatch {
+    const Clip* clip{nullptr};
+    const Track* track{nullptr};
+};
+
+LinkedAudioMatch find_matching_linked_audio_clip(const Timeline& timeline,
+                                                 const Track& video_track,
+                                                 const Clip& video_clip) {
+    if (video_track.kind != TrackKind::Video) {
+        return {};
+    }
+    LinkedAudioMatch exact_media{};
+    LinkedAudioMatch exact_range{};
+    LinkedAudioMatch fallback{};
+    for (const Track& candidate_track : timeline.tracks) {
+        if (candidate_track.kind != TrackKind::Audio ||
+            !candidate_track.parent_id.has_value() ||
+            *candidate_track.parent_id != video_track.id ||
+            candidate_track.link_state != TrackLinkState::Linked) {
+            continue;
+        }
+        for (const Clip& candidate : candidate_track.clips) {
+            const bool media_same = same_clip_media(candidate, video_clip);
+            const bool range_same = candidate.timeline_range == video_clip.timeline_range;
+            if (range_same && media_same && exact_media.clip == nullptr) {
+                exact_media = LinkedAudioMatch{&candidate, &candidate_track};
+            } else if (range_same && exact_range.clip == nullptr) {
+                exact_range = LinkedAudioMatch{&candidate, &candidate_track};
+            } else if (fallback.clip == nullptr && media_same &&
+                       candidate.source_range == video_clip.source_range &&
+                       candidate.timeline_range.start == video_clip.timeline_range.start) {
+                fallback = LinkedAudioMatch{&candidate, &candidate_track};
+            }
+        }
+    }
+    if (exact_media.clip != nullptr) {
+        return exact_media;
+    }
+    if (exact_range.clip != nullptr) {
+        return exact_range;
+    }
+    return fallback;
+}
+
+Clip copy_clip_with_new_ids(const Clip& source, FrameNumber new_start, bool copy_effects,
+                            bool copy_transitions) {
+    Clip copied = source;
+    copied.id = generate_uuid_v7();
+    const FrameNumber delta = new_start - source.timeline_range.start;
+    copied.timeline_range.start = new_start;
+    if (!copy_effects) {
+        copied.effects.clear();
+    } else {
+        for (Effect& effect : copied.effects) {
+            effect.id = generate_uuid_v7();
+            if (!effect.active_range.empty()) {
+                effect.active_range.start += delta;
+            }
+            for (auto& entry : effect.params.tracks) {
+                for (Keyframe& key : entry.second.keys) {
+                    key.time += delta;
+                }
+            }
+        }
+    }
+    if (!copy_transitions) {
+        copied.transitions.clear();
+    } else {
+        for (Transition& transition : copied.transitions) {
+            transition.id = generate_uuid_v7();
+        }
+    }
+    return copied;
+}
+
+void append_clip_detail_ids(const Clip& clip, std::vector<UUID128>& out) {
+    for (const Effect& effect : clip.effects) {
+        out.push_back(effect.id);
+    }
+    for (const Transition& transition : clip.transitions) {
+        out.push_back(transition.id);
+    }
+}
+
+base::Status validate_split_clip(const Timeline& timeline, const Clip& clip,
+                                 FrameNumber frame) {
+    if (!clip.timeline_range.contains(frame) || frame == clip.timeline_range.start) {
+        return invalid("split frame must be strictly inside clip");
+    }
+    if (!clip.media_source() || clip.speed.num == 0) {
+        return invalid("clip cannot be split");
+    }
+    const FrameNumber source_split = map_clip_frame(clip, timeline.project_frame_rate, frame);
+    if (source_split <= clip.source_range.start ||
+        source_split >= clip.source_range.end()) {
+        return invalid("split source boundary is outside clip source range");
+    }
+    return base::Status::success();
+}
+
 base::Status translate_impl(const NleSessionImpl& session, const Timeline& timeline,
                             const EditCommand& command, std::vector<PrimitiveEditCommand>& out,
                             std::vector<UUID128>& affected) {
@@ -288,34 +430,37 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 }
                 siblings.erase(position);
                 siblings.insert(siblings.begin() + item.index, moving);
+                append_track_subtree_affected(timeline, item.track, affected);
                 for (int index = 0; index < count; ++index) {
                     const int layer = count - 1 - index;
                     const Track* sibling = siblings[static_cast<std::size_t>(index)];
                     if (sibling->layer != layer) {
                         out.push_back(make_set_track_layer(sibling->id, layer));
-                        affected.push_back(sibling->id);
+                        if (sibling->id != item.track) {
+                            affected.push_back(sibling->id);
+                        }
                     }
                 }
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SetTrackEnabledCommand>) {
                 out.push_back(make_set_track_enabled(item.track, item.enabled));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SetTrackLockedCommand>) {
                 out.push_back(make_set_track_locked(item.track, item.locked));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SetTrackMutedCommand>) {
                 out.push_back(make_set_track_muted(item.track, item.muted));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SetTrackSoloCommand>) {
                 out.push_back(make_set_track_solo(item.track, item.solo));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RenameTrackCommand>) {
                 out.push_back(make_set_track_name(item.track, item.name));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, DetachAudioTrackCommand>) {
                 const Track* track = timeline.find_track(item.track);
@@ -336,7 +481,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 out.push_back(make_set_track_parent(
                     item.track, std::nullopt, TrackLinkState::Detached,
                     std::optional<UUID128>{*track->parent_id}));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, AttachAudioTrackCommand>) {
                 const Track* track = timeline.find_track(item.track);
@@ -356,7 +501,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 out.push_back(make_set_track_parent(
                     item.track, item.video_track, TrackLinkState::Linked,
                     std::optional<UUID128>{item.video_track}));
-                affected.push_back(item.track);
+                append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, InsertClipCommand>) {
                 const Track* track = timeline.find_track(item.track);
@@ -480,8 +625,30 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 }
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, MoveClipCommand>) {
-                if (timeline.find_clip(item.clip) == nullptr) {
+                const Clip* clip = timeline.find_clip(item.clip);
+                const Track* track = timeline.find_track_of_clip(item.clip);
+                if (clip == nullptr || track == nullptr) {
                     return not_found("clip not found");
+                }
+                if (item.start < 0) {
+                    return invalid("move target frame is negative");
+                }
+                const FrameNumber delta = item.start - clip->timeline_range.start;
+                LinkedAudioMatch audio_match{};
+                if (track->kind == TrackKind::Video) {
+                    audio_match = find_matching_linked_audio_clip(timeline, *track, *clip);
+                }
+                if (audio_match.clip != nullptr) {
+                    const FrameNumber audio_start =
+                        audio_match.clip->timeline_range.start + delta;
+                    if (audio_start < 0) {
+                        return invalid("move target frame is negative");
+                    }
+                    out.push_back(make_move_clip(item.clip, item.start));
+                    out.push_back(make_move_clip(audio_match.clip->id, audio_start));
+                    affected.push_back(item.clip);
+                    affected.push_back(audio_match.clip->id);
+                    return base::Status::success();
                 }
                 out.push_back(make_move_clip(item.clip, item.start));
                 affected.push_back(item.clip);
@@ -495,13 +662,123 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 affected.push_back(item.clip);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SplitClipCommand>) {
-                if (timeline.find_clip(item.clip) == nullptr) {
+                const Clip* clip = timeline.find_clip(item.clip);
+                const Track* track = timeline.find_track_of_clip(item.clip);
+                if (clip == nullptr || track == nullptr) {
                     return not_found("clip not found");
+                }
+                LinkedAudioMatch audio_match{};
+                ClipId audio_right_id{};
+                bool split_audio = false;
+                if (track->kind == TrackKind::Video) {
+                    audio_match = find_matching_linked_audio_clip(timeline, *track, *clip);
+                    if (audio_match.clip != nullptr &&
+                        audio_match.clip->timeline_range.contains(item.frame) &&
+                        item.frame != audio_match.clip->timeline_range.start) {
+                        const base::Status valid =
+                            validate_split_clip(timeline, *audio_match.clip, item.frame);
+                        if (!valid.ok()) {
+                            return valid;
+                        }
+                        audio_right_id = generate_uuid_v7();
+                        split_audio = true;
+                    }
                 }
                 const ClipId right_id = generate_uuid_v7();
                 out.push_back(make_split_clip_with_id(item.clip, item.frame, right_id));
                 affected.push_back(item.clip);
                 affected.push_back(right_id);
+                if (split_audio) {
+                    out.push_back(make_split_clip_with_id(
+                        audio_match.clip->id, item.frame, audio_right_id));
+                    affected.push_back(audio_match.clip->id);
+                    affected.push_back(audio_right_id);
+                }
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, CopyClipCommand>) {
+                const Clip* source_clip = timeline.find_clip(item.clip);
+                const Track* source_track = timeline.find_track_of_clip(item.clip);
+                if (source_clip == nullptr || source_track == nullptr) {
+                    return not_found("clip not found");
+                }
+                const TrackId target_track_id = item.target_track.value_or(source_track->id);
+                const Track* target_track = timeline.find_track(target_track_id);
+                if (target_track == nullptr) {
+                    return not_found("target track not found");
+                }
+                if (target_track->kind != source_track->kind) {
+                    return invalid("target track kind must match source track kind");
+                }
+                const FrameNumber new_start =
+                    item.start.value_or(source_clip->timeline_range.end());
+                if (new_start < 0) {
+                    return invalid("copy start frame is negative");
+                }
+                Clip copied = copy_clip_with_new_ids(
+                    *source_clip, new_start, item.copy_effects, item.copy_transitions);
+                for (const Clip& existing : target_track->clips) {
+                    if (existing.timeline_range.start < copied.timeline_range.end() &&
+                        copied.timeline_range.start < existing.timeline_range.end()) {
+                        return invalid("clip overlaps existing clip on track");
+                    }
+                }
+                LinkedAudioMatch audio_match{};
+                if (item.link_audio && source_track->kind == TrackKind::Video) {
+                    audio_match = find_matching_linked_audio_clip(
+                        timeline, *source_track, *source_clip);
+                }
+                const bool copy_audio =
+                    audio_match.clip != nullptr && audio_match.track != nullptr;
+                Clip audio_copy{};
+                TrackId audio_track_id{};
+                bool create_audio_track = false;
+                if (copy_audio) {
+                    audio_copy = copy_clip_with_new_ids(
+                        *audio_match.clip, new_start, item.copy_effects,
+                        item.copy_transitions);
+                    const Track* existing_audio_track =
+                        find_linked_audio_track(timeline, target_track_id);
+                    if (existing_audio_track != nullptr) {
+                        audio_track_id = existing_audio_track->id;
+                        for (const Clip& existing : existing_audio_track->clips) {
+                            if (existing.timeline_range.start <
+                                    audio_copy.timeline_range.end() &&
+                                audio_copy.timeline_range.start <
+                                    existing.timeline_range.end()) {
+                                return invalid("clip overlaps existing clip on track");
+                            }
+                        }
+                    } else {
+                        audio_track_id = generate_uuid_v7();
+                        create_audio_track = true;
+                    }
+                }
+                std::vector<UUID128> detail_ids;
+                append_clip_detail_ids(copied, detail_ids);
+                std::vector<UUID128> audio_detail_ids;
+                append_clip_detail_ids(audio_copy, audio_detail_ids);
+                const ClipId new_clip_id = copied.id;
+                out.push_back(make_add_clip(target_track_id, std::move(copied)));
+                affected.push_back(new_clip_id);
+                if (copy_audio) {
+                    if (create_audio_track) {
+                        Track audio_track;
+                        audio_track.id = audio_track_id;
+                        audio_track.kind = TrackKind::Audio;
+                        audio_track.layer = 0;
+                        audio_track.parent_id = target_track_id;
+                        audio_track.link_state = TrackLinkState::Linked;
+                        audio_track.linked_track_id = target_track_id;
+                        out.push_back(make_add_track(std::move(audio_track)));
+                        affected.push_back(audio_track_id);
+                    }
+                    const ClipId audio_clip_id = audio_copy.id;
+                    out.push_back(make_add_clip(audio_track_id, std::move(audio_copy)));
+                    affected.push_back(audio_clip_id);
+                }
+                affected.insert(affected.end(), detail_ids.begin(), detail_ids.end());
+                affected.insert(affected.end(), audio_detail_ids.begin(),
+                                audio_detail_ids.end());
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SetClipNameCommand>) {
                 if (timeline.find_clip(item.clip) == nullptr) {

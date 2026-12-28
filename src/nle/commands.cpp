@@ -38,6 +38,8 @@ std::string command_label(const EditCommand& command) {
                 return "Trim Clip";
             } else if constexpr (std::is_same_v<T, SplitClipCommand>) {
                 return "Split Clip";
+            } else if constexpr (std::is_same_v<T, CopyClipCommand>) {
+                return "Copy Clip";
             } else if constexpr (std::is_same_v<T, SetClipNameCommand>) {
                 return "Rename Clip";
             } else if constexpr (std::is_same_v<T, SetClipSpeedCommand>) {
