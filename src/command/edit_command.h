@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -44,6 +45,10 @@ enum class PrimitiveEditCommandKind {
     SetProjectName,
     SetProjectResolution,
     SetProjectAudioSampleRate,
+    SetEffectEnabled,
+    ReplaceFolders,
+    ReplaceNodeGroups,
+    ReplaceUiState,
 };
 
 struct PrimitiveEditCommand {
@@ -75,6 +80,11 @@ struct PrimitiveEditCommand {
     std::optional<UUID128> linked_track_id{};
     FrameRange active_range{};
     bool replace_animated{false};
+    std::vector<Track> tracks_snapshot{};
+    std::vector<Folder> folders_snapshot{};
+    std::vector<NodeGroup> node_groups_snapshot{};
+    std::map<std::string, std::string> ui_state{};
+    std::vector<Clip> clips_snapshot{};
 };
 
 [[nodiscard]] PrimitiveEditCommand make_add_track(Track track);
@@ -117,6 +127,8 @@ struct PrimitiveEditCommand {
 [[nodiscard]] PrimitiveEditCommand make_add_effect(ClipId clip_id, Effect effect,
                                                    std::optional<int> index = std::nullopt);
 [[nodiscard]] PrimitiveEditCommand make_remove_effect(ClipId clip_id, EffectId effect_id);
+[[nodiscard]] PrimitiveEditCommand make_set_effect_enabled(ClipId clip_id, EffectId effect_id,
+                                                           bool enabled);
 [[nodiscard]] PrimitiveEditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id,
                                                           std::string name, ParamValue value);
 [[nodiscard]] PrimitiveEditCommand make_set_effect_keyframe(ClipId clip_id, EffectId effect_id,
@@ -138,5 +150,9 @@ struct PrimitiveEditCommand {
 [[nodiscard]] PrimitiveEditCommand make_set_project_name(std::string name);
 [[nodiscard]] PrimitiveEditCommand make_set_project_resolution(Resolution resolution);
 [[nodiscard]] PrimitiveEditCommand make_set_project_audio_sample_rate(int sample_rate);
+[[nodiscard]] PrimitiveEditCommand make_replace_folders(std::vector<Folder> folders);
+[[nodiscard]] PrimitiveEditCommand make_replace_node_groups(std::vector<NodeGroup> groups);
+[[nodiscard]] PrimitiveEditCommand make_replace_ui_state(
+    std::map<std::string, std::string> ui_state);
 
 }  // namespace rookie::nle

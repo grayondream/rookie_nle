@@ -19,6 +19,7 @@ struct AddTrackCommand {
     std::optional<EffectType> effect_type{};
     std::map<std::string, ParamValue> params{};
     FrameRange active_range{};
+    std::optional<FolderId> folder{};
 
     bool operator==(const AddTrackCommand&) const noexcept = default;
 };
@@ -294,6 +295,148 @@ struct SetTransitionParamCommand {
     bool operator==(const SetTransitionParamCommand&) const noexcept = default;
 };
 
+struct CreateFolderCommand {
+    FolderId id{};
+    std::optional<FolderId> parent{};
+    std::string name{};
+
+    bool operator==(const CreateFolderCommand&) const noexcept = default;
+};
+
+struct RenameFolderCommand {
+    FolderId folder{};
+    std::string name{};
+
+    bool operator==(const RenameFolderCommand&) const noexcept = default;
+};
+
+struct RemoveFolderCommand {
+    FolderId folder{};
+    bool cascade{true};
+
+    bool operator==(const RemoveFolderCommand&) const noexcept = default;
+};
+
+struct MoveFolderCommand {
+    FolderId folder{};
+    std::optional<FolderId> new_parent{};
+
+    bool operator==(const MoveFolderCommand&) const noexcept = default;
+};
+
+struct SetFolderExpandedCommand {
+    FolderId folder{};
+    bool expanded{true};
+
+    bool operator==(const SetFolderExpandedCommand&) const noexcept = default;
+};
+
+struct MoveTrackToFolderCommand {
+    TrackId track{};
+    std::optional<FolderId> folder{};
+    int index{-1};
+
+    bool operator==(const MoveTrackToFolderCommand&) const noexcept = default;
+};
+
+struct SetModifierEnabledCommand {
+    ClipId clip{};
+    ModifierId modifier{};
+    bool enabled{true};
+
+    bool operator==(const SetModifierEnabledCommand&) const noexcept = default;
+};
+
+struct CopyModifierCommand {
+    ClipId clip{};
+    ModifierId modifier{};
+    std::optional<int> target_index{};
+
+    bool operator==(const CopyModifierCommand&) const noexcept = default;
+};
+
+struct CreateNodeGroupCommand {
+    NodeGroupId id{};
+    std::string name{};
+    std::string asset_id{};
+
+    bool operator==(const CreateNodeGroupCommand&) const noexcept = default;
+};
+
+struct AddNodeCommand {
+    NodeGroupId group{};
+    std::string type{};
+    float x{0.0F};
+    float y{0.0F};
+    NodeId id{};
+
+    bool operator==(const AddNodeCommand&) const noexcept = default;
+};
+
+struct RemoveNodeCommand {
+    NodeGroupId group{};
+    NodeId node{};
+
+    bool operator==(const RemoveNodeCommand&) const noexcept = default;
+};
+
+struct MoveNodeCommand {
+    NodeGroupId group{};
+    NodeId node{};
+    float x{0.0F};
+    float y{0.0F};
+
+    bool operator==(const MoveNodeCommand&) const noexcept = default;
+};
+
+struct ConnectSocketsCommand {
+    NodeGroupId group{};
+    NodeId from{};
+    int from_socket{0};
+    NodeId to{};
+    int to_socket{0};
+
+    bool operator==(const ConnectSocketsCommand&) const noexcept = default;
+};
+
+struct DisconnectSocketsCommand {
+    NodeGroupId group{};
+    NodeId from{};
+    int from_socket{0};
+    NodeId to{};
+    int to_socket{0};
+
+    bool operator==(const DisconnectSocketsCommand&) const noexcept = default;
+};
+
+struct SetNodeParamCommand {
+    NodeGroupId group{};
+    NodeId node{};
+    std::string param{};
+    ParamValue value{std::int64_t{0}};
+
+    bool operator==(const SetNodeParamCommand&) const noexcept = default;
+};
+
+struct SetNodeFieldLinkCommand {
+    NodeGroupId group{};
+    NodeId node{};
+    std::string param{};
+    NodeId field{};
+    int socket{0};
+    FieldDomain domain{FieldDomain::Frame};
+
+    bool operator==(const SetNodeFieldLinkCommand&) const noexcept = default;
+};
+
+struct ClearNodeFieldLinkCommand {
+    NodeGroupId group{};
+    NodeId node{};
+    std::string param{};
+
+    bool operator==(const ClearNodeFieldLinkCommand&) const noexcept = default;
+};
+
 struct SetProjectSettingsCommand {
     ProjectSettings settings{};
 
@@ -336,6 +479,23 @@ using EditCommand = std::variant<
     AddTransitionCommand,
     RemoveTransitionCommand,
     SetTransitionParamCommand,
+    CreateFolderCommand,
+    RenameFolderCommand,
+    RemoveFolderCommand,
+    MoveFolderCommand,
+    SetFolderExpandedCommand,
+    MoveTrackToFolderCommand,
+    SetModifierEnabledCommand,
+    CopyModifierCommand,
+    CreateNodeGroupCommand,
+    AddNodeCommand,
+    RemoveNodeCommand,
+    MoveNodeCommand,
+    ConnectSocketsCommand,
+    DisconnectSocketsCommand,
+    SetNodeParamCommand,
+    SetNodeFieldLinkCommand,
+    ClearNodeFieldLinkCommand,
     SetProjectSettingsCommand>;
 
 [[nodiscard]] std::string command_label(const EditCommand& command);

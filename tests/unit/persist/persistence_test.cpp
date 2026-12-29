@@ -544,17 +544,21 @@ TEST(MigrationChainTest, MigratesPayloadToCurrentVersion) {
                             payload.push_back(0x03);
                             return base::Result<std::vector<std::uint8_t>>(std::move(payload));
                         }});
+    chain.add(Migration{3, 4, [](std::vector<std::uint8_t> payload) {
+                            payload.push_back(0x04);
+                            return base::Result<std::vector<std::uint8_t>>(std::move(payload));
+                        }});
     auto migrated = chain.migrate(0, {0xAA});
     ASSERT_TRUE(migrated.ok());
-    EXPECT_EQ(migrated.value(), (std::vector<std::uint8_t>{0xAA, 0x01, 0x02, 0x03}));
+    EXPECT_EQ(migrated.value(), (std::vector<std::uint8_t>{0xAA, 0x01, 0x02, 0x03, 0x04}));
     EXPECT_EQ(chain.current_version(), kCurrentTimelineSchemaVersion);
-    EXPECT_EQ(chain.current_version(), 3);
+    EXPECT_EQ(chain.current_version(), 4);
 
-    auto current = chain.migrate(3, {0xAA});
+    auto current = chain.migrate(4, {0xAA});
     ASSERT_TRUE(current.ok());
     EXPECT_EQ(current.value(), (std::vector<std::uint8_t>{0xAA}));
 
-    auto newer = chain.migrate(4, {0xAA});
+    auto newer = chain.migrate(5, {0xAA});
     EXPECT_FALSE(newer.ok());
     EXPECT_EQ(newer.status().code(), base::ErrorCode::kNotSupported);
 
@@ -624,9 +628,9 @@ TEST(SqliteStoreTest, RoundTripsMediaKeyframes) {
     EXPECT_EQ(missing.value().size(), 0U);
 }
 
-TEST(SqliteStoreTest, KeepsSqliteContainerVersionTwoForTimelineSchemaV3) {
+TEST(SqliteStoreTest, KeepsSqliteContainerVersionTwoForTimelineSchemaV4) {
     EXPECT_EQ(kCurrentDatabaseSchemaVersion, 2);
-    EXPECT_EQ(kCurrentTimelineSchemaVersion, 3);
+    EXPECT_EQ(kCurrentTimelineSchemaVersion, 4);
     TempDir directory;
     const auto db_path = directory.path() / "container.db";
     auto store_result = SqliteStore::open(db_path);

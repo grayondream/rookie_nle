@@ -43,4 +43,26 @@ enum class TransKind {
     Custom,
 };
 
+enum class SocketType {
+    Media,
+    Audio,
+    Subtitle,
+    Mask,
+    Float,
+    Int,
+    Vector,
+    Color,
+    String,
+    Bool,
+    Field,
+};
+
+enum class FieldDomain {
+    Frame,
+    Pixel,
+    Track,
+    Clip,
+    Event,
+};
+
 }  // namespace rookie::nle

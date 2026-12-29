@@ -375,9 +375,11 @@ void write_effect(Writer& writer, const Effect& effect) {
     writer.u32(static_cast<std::uint32_t>(effect.type));
     write_range(writer, effect.active_range);
     write_param_set(writer, effect.params);
+    writer.boolean(effect.enabled);
+    writer.string(effect.node_group_id);
 }
 
-bool read_effect(Reader& reader, Effect& effect) {
+bool read_effect(Reader& reader, Effect& effect, bool has_v4) {
     std::uint32_t type = 0;
     if (!reader.u64(effect.id.hi) || !reader.u64(effect.id.lo) ||
         !reader.u32(type) || type > static_cast<std::uint32_t>(EffectType::Starlight) ||
@@ -386,6 +388,163 @@ bool read_effect(Reader& reader, Effect& effect) {
         return false;
     }
     effect.type = static_cast<EffectType>(type);
+    if (has_v4) {
+        if (!reader.boolean(effect.enabled) || !reader.string(effect.node_group_id)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void write_optional_uuid_field(Writer& writer, const std::optional<UUID128>& id) {
+    write_optional_uuid(writer, id);
+}
+
+bool read_optional_uuid_field(Reader& reader, std::optional<UUID128>& id) {
+    return read_optional_uuid(reader, id);
+}
+
+void write_graph_socket(Writer& writer, const GraphSocket& socket) {
+    writer.string(socket.name);
+    writer.u32(static_cast<std::uint32_t>(socket.type));
+    writer.boolean(socket.is_field);
+}
+
+bool read_graph_socket(Reader& reader, GraphSocket& socket) {
+    std::uint32_t type = 0;
+    if (!reader.string(socket.name) || !reader.u32(type) ||
+        type > static_cast<std::uint32_t>(SocketType::Field) ||
+        !reader.boolean(socket.is_field)) {
+        return false;
+    }
+    socket.type = static_cast<SocketType>(type);
+    return true;
+}
+
+void write_param_value_optional(Writer& writer, const std::optional<ParamValue>& value) {
+    if (value.has_value()) {
+        writer.u8(1);
+        write_param_value(writer, *value);
+    } else {
+        writer.u8(0);
+    }
+}
+
+bool read_param_value_optional(Reader& reader, std::optional<ParamValue>& value) {
+    std::uint8_t present = 0;
+    if (!reader.u8(present) || present > 1) {
+        return false;
+    }
+    if (present == 0) {
+        value.reset();
+        return true;
+    }
+    ParamValue parsed;
+    if (!read_param_value(reader, parsed)) {
+        return false;
+    }
+    value = std::move(parsed);
+    return true;
+}
+
+void write_graph_node(Writer& writer, const GraphNode& node) {
+    writer.u64(node.id.hi);
+    writer.u64(node.id.lo);
+    writer.string(node.type);
+    writer.string(node.name);
+    writer.f32(node.x);
+    writer.f32(node.y);
+    writer.u32(static_cast<std::uint32_t>(node.inputs.size()));
+    for (const GraphSocket& socket : node.inputs) {
+        write_graph_socket(writer, socket);
+    }
+    writer.u32(static_cast<std::uint32_t>(node.outputs.size()));
+    for (const GraphSocket& socket : node.outputs) {
+        write_graph_socket(writer, socket);
+    }
+    writer.u32(static_cast<std::uint32_t>(node.params.size()));
+    for (const GraphParam& param : node.params) {
+        writer.string(param.id);
+        writer.string(param.label);
+        writer.string(param.mode);
+        write_param_value_optional(writer, param.value);
+        write_optional_uuid_field(writer, param.field_node);
+        writer.i64(param.field_socket);
+        writer.u8(param.domain.has_value() ? 1 : 0);
+        if (param.domain.has_value()) {
+            writer.u32(static_cast<std::uint32_t>(*param.domain));
+        }
+        writer.boolean(param.accepts_field);
+    }
+    writer.string(node.cache_state);
+    writer.string(node.error);
+    writer.boolean(node.is_frame);
+    writer.boolean(node.is_reroute);
+    writer.boolean(node.is_switch);
+    writer.boolean(node.is_compare);
+    writer.boolean(node.is_boolean);
+}
+
+bool read_graph_node(Reader& reader, GraphNode& node) {
+    std::uint32_t count = 0;
+    if (!reader.u64(node.id.hi) || !reader.u64(node.id.lo) || !reader.string(node.type) ||
+        !reader.string(node.name) || !reader.f32(node.x) || !reader.f32(node.y) ||
+        !reader.count(count)) {
+        return false;
+    }
+    node.inputs.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        GraphSocket socket;
+        if (!read_graph_socket(reader, socket)) {
+            return false;
+        }
+        node.inputs.push_back(std::move(socket));
+    }
+    if (!reader.count(count)) {
+        return false;
+    }
+    node.outputs.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        GraphSocket socket;
+        if (!read_graph_socket(reader, socket)) {
+            return false;
+        }
+        node.outputs.push_back(std::move(socket));
+    }
+    if (!reader.count(count)) {
+        return false;
+    }
+    node.params.reserve(count);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        GraphParam param;
+        std::uint8_t has_domain = 0;
+        std::uint32_t domain = 0;
+        std::int64_t field_socket = -1;
+        if (!reader.string(param.id) || !reader.string(param.label) ||
+            !reader.string(param.mode) || !read_param_value_optional(reader, param.value) ||
+            !read_optional_uuid_field(reader, param.field_node) ||
+            !reader.i64(field_socket) || !reader.u8(has_domain) || has_domain > 1) {
+            return false;
+        }
+        param.field_socket = static_cast<int>(field_socket);
+        if (has_domain == 1) {
+            if (!reader.u32(domain) ||
+                domain > static_cast<std::uint32_t>(FieldDomain::Event)) {
+                return false;
+            }
+            param.domain = static_cast<FieldDomain>(domain);
+        }
+        if (!reader.boolean(param.accepts_field)) {
+            return false;
+        }
+        node.params.push_back(std::move(param));
+    }
+    if (!reader.string(node.cache_state) || !reader.string(node.error) ||
+        !reader.boolean(node.is_frame) || !reader.boolean(node.is_reroute) ||
+        !reader.boolean(node.is_switch) || !reader.boolean(node.is_compare) ||
+        !reader.boolean(node.is_boolean)) {
+        return false;
+    }
     return true;
 }
 
@@ -444,7 +603,59 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
                 writer.i64(transition.duration);
                 write_param_set(writer, transition.params);
             }
+            writer.string(clip.variant);
+            writer.u32(clip.color_rgb);
         }
+    }
+    writer.u32(static_cast<std::uint32_t>(timeline.folders.size()));
+    for (const Folder& folder : timeline.folders) {
+        writer.u64(folder.id.hi);
+        writer.u64(folder.id.lo);
+        writer.string(folder.name);
+        writer.string(folder.icon);
+        writer.boolean(folder.expanded);
+        write_optional_uuid_field(writer, folder.parent_id);
+        writer.u32(static_cast<std::uint32_t>(folder.children.size()));
+        for (const FolderId& child : folder.children) {
+            writer.u64(child.hi);
+            writer.u64(child.lo);
+        }
+        writer.u32(static_cast<std::uint32_t>(folder.tracks.size()));
+        for (const TrackId& track : folder.tracks) {
+            writer.u64(track.hi);
+            writer.u64(track.lo);
+        }
+        writer.u32(static_cast<std::uint32_t>(folder.props.size()));
+        for (const auto& [key, value] : folder.props) {
+            writer.string(key);
+            writer.string(value);
+        }
+    }
+    writer.u32(static_cast<std::uint32_t>(timeline.node_groups.size()));
+    for (const NodeGroup& group : timeline.node_groups) {
+        writer.u64(group.id.hi);
+        writer.u64(group.id.lo);
+        writer.string(group.name);
+        writer.string(group.asset_id);
+        writer.u32(static_cast<std::uint32_t>(group.nodes.size()));
+        for (const GraphNode& node : group.nodes) {
+            write_graph_node(writer, node);
+        }
+        writer.u32(static_cast<std::uint32_t>(group.links.size()));
+        for (const GraphLink& link : group.links) {
+            writer.u64(link.from_node.hi);
+            writer.u64(link.from_node.lo);
+            writer.i64(link.from_socket);
+            writer.u64(link.to_node.hi);
+            writer.u64(link.to_node.lo);
+            writer.i64(link.to_socket);
+            writer.u32(static_cast<std::uint32_t>(link.type));
+        }
+    }
+    writer.u32(static_cast<std::uint32_t>(timeline.ui_state.size()));
+    for (const auto& [key, value] : timeline.ui_state) {
+        writer.string(key);
+        writer.string(value);
     }
 }
 
@@ -452,6 +663,7 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
                            std::uint32_t schema_version) {
     const bool has_metadata = schema_version >= 2;
     const bool has_hierarchy = schema_version >= 3;
+    const bool has_v4 = schema_version >= 4;
     if (!reader.u64(timeline.id.hi) || !reader.u64(timeline.id.lo)) {
         return false;
     }
@@ -507,7 +719,7 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
             for (std::uint32_t effect_index = 0; effect_index < effect_count;
                  ++effect_index) {
                 Effect effect;
-                if (!read_effect(reader, effect)) {
+                if (!read_effect(reader, effect, has_v4)) {
                     return false;
                 }
                 track.effects.push_back(std::move(effect));
@@ -554,7 +766,7 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
             for (std::uint32_t effect_index = 0; effect_index < effect_count;
                  ++effect_index) {
                 Effect effect;
-                if (!read_effect(reader, effect)) {
+                if (!read_effect(reader, effect, has_v4)) {
                     return false;
                 }
                 clip.effects.push_back(std::move(effect));
@@ -581,9 +793,122 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
                 transition.kind = static_cast<TransKind>(transition_kind);
                 clip.transitions.push_back(std::move(transition));
             }
+            if (has_v4) {
+                if (!reader.string(clip.variant) || !reader.u32(clip.color_rgb)) {
+                    return false;
+                }
+            }
             track.clips.push_back(std::move(clip));
         }
         timeline.tracks.push_back(std::move(track));
+    }
+    if (has_v4) {
+        std::uint32_t count = 0;
+        if (!reader.count(count)) {
+            return false;
+        }
+        timeline.folders.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            Folder folder;
+            if (!reader.u64(folder.id.hi) || !reader.u64(folder.id.lo) ||
+                !reader.string(folder.name) || !reader.string(folder.icon) ||
+                !reader.boolean(folder.expanded) ||
+                !read_optional_uuid_field(reader, folder.parent_id)) {
+                return false;
+            }
+            std::uint32_t ref_count = 0;
+            if (!reader.count(ref_count)) {
+                return false;
+            }
+            folder.children.reserve(ref_count);
+            for (std::uint32_t child_index = 0; child_index < ref_count; ++child_index) {
+                FolderId child;
+                if (!reader.u64(child.hi) || !reader.u64(child.lo)) {
+                    return false;
+                }
+                folder.children.push_back(child);
+            }
+            if (!reader.count(ref_count)) {
+                return false;
+            }
+            folder.tracks.reserve(ref_count);
+            for (std::uint32_t track_index = 0; track_index < ref_count; ++track_index) {
+                TrackId track_id;
+                if (!reader.u64(track_id.hi) || !reader.u64(track_id.lo)) {
+                    return false;
+                }
+                folder.tracks.push_back(track_id);
+            }
+            if (!reader.count(ref_count)) {
+                return false;
+            }
+            for (std::uint32_t prop_index = 0; prop_index < ref_count; ++prop_index) {
+                std::string key;
+                std::string value;
+                if (!reader.string(key) || !reader.string(value)) {
+                    return false;
+                }
+                folder.props[std::move(key)] = std::move(value);
+            }
+            timeline.folders.push_back(std::move(folder));
+        }
+        if (!reader.count(count)) {
+            return false;
+        }
+        timeline.node_groups.reserve(count);
+        for (std::uint32_t group_index = 0; group_index < count; ++group_index) {
+            NodeGroup group;
+            if (!reader.u64(group.id.hi) || !reader.u64(group.id.lo) ||
+                !reader.string(group.name) || !reader.string(group.asset_id)) {
+                return false;
+            }
+            std::uint32_t node_count = 0;
+            std::uint32_t link_count = 0;
+            if (!reader.count(node_count)) {
+                return false;
+            }
+            group.nodes.reserve(node_count);
+            for (std::uint32_t node_index = 0; node_index < node_count; ++node_index) {
+                GraphNode node;
+                if (!read_graph_node(reader, node)) {
+                    return false;
+                }
+                group.nodes.push_back(std::move(node));
+            }
+            if (!reader.count(link_count)) {
+                return false;
+            }
+            group.links.reserve(link_count);
+            for (std::uint32_t link_index = 0; link_index < link_count; ++link_index) {
+                GraphLink link;
+                std::int64_t from_socket = 0;
+                std::int64_t to_socket = 0;
+                std::uint32_t type = 0;
+                if (!reader.u64(link.from_node.hi) || !reader.u64(link.from_node.lo) ||
+                    !reader.i64(from_socket) || !reader.u64(link.to_node.hi) ||
+                    !reader.u64(link.to_node.lo) || !reader.i64(to_socket) ||
+                    !reader.u32(type) ||
+                    type > static_cast<std::uint32_t>(SocketType::Field)) {
+                    return false;
+                }
+                link.from_socket = static_cast<int>(from_socket);
+                link.to_socket = static_cast<int>(to_socket);
+                link.type = static_cast<SocketType>(type);
+                group.links.push_back(link);
+            }
+            timeline.node_groups.push_back(std::move(group));
+        }
+        if (!reader.count(count)) {
+            return false;
+        }
+        for (std::uint32_t index = 0; index < count; ++index) {
+            std::string key;
+            std::string value;
+            if (!reader.string(key) || !reader.string(value)) {
+                return false;
+            }
+            timeline.ui_state[std::move(key)] = std::move(value);
+        }
     }
     return reader.ok();
 }
@@ -643,7 +968,7 @@ base::Result<Timeline> deserialize_timeline(std::span<const std::uint8_t> bytes,
             }
             payload = std::move(migrated).value();
             read_version = static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion);
-        } else if (version == 1 || version == 2) {
+        } else if (version >= 1 && version <= 3) {
             read_version = version;
         } else {
             return base::Status::errorf(

@@ -1,6 +1,7 @@
 #include "nle/services.h"
 
 #include <algorithm>
+#include <cctype>
 #include <memory>
 #include <utility>
 
@@ -77,6 +78,7 @@ base::Status apply_relink_to_timeline(NleSessionImpl& session,
     if (session.preview_active_) {
         return invalid("cannot relink media while preview transaction is active");
     }
+    const Timeline before_relink = session.formal_timeline();
     session.edit_session.begin_transaction("Relink Media");
     for (const PrimitiveEditCommand& command : commands) {
         const base::Status status = session.edit_session.apply(command, "Relink Media");
@@ -91,6 +93,7 @@ base::Status apply_relink_to_timeline(NleSessionImpl& session,
     }
     session.publish_formal_snapshot();
     session.mark_changed();
+    record_commit(session, before_relink, "Relink Media");
     Event event;
     event.kind = EventKind::TimelineChanged;
     event.timeline_version = session.edit_session.version();
@@ -265,6 +268,79 @@ base::Result<MediaAsset> MediaService::asset(MediaId id) const {
         return not_found("media asset not found");
     }
     return *asset;
+}
+
+base::Result<std::vector<MediaAsset>> MediaService::search_assets(
+    const MediaSearchQuery& query) const {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    auto assets = session_->public_media_assets();
+    std::string needle = query.text;
+    std::transform(needle.begin(), needle.end(), needle.begin(),
+                   [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+    std::vector<MediaAsset> result;
+    for (MediaAsset& asset : assets) {
+        if (!needle.empty()) {
+            std::string name = asset.name;
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char character) {
+                               return static_cast<char>(std::tolower(character));
+                           });
+            std::string path = asset.path;
+            std::transform(path.begin(), path.end(), path.begin(),
+                           [](unsigned char character) {
+                               return static_cast<char>(std::tolower(character));
+                           });
+            if (name.find(needle) == std::string::npos &&
+                path.find(needle) == std::string::npos) {
+                continue;
+            }
+        }
+        if (query.tag.has_value()) {
+            bool matched = false;
+            for (const MediaTagSnapshot& tag : asset.tags) {
+                if (tag.key == *query.tag || tag.label == *query.tag) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                continue;
+            }
+        }
+        result.push_back(std::move(asset));
+    }
+    return result;
+}
+
+base::Result<MediaSemanticIndexSnapshot> MediaService::index_media(MediaId id) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    MediaSemanticIndexSnapshot result;
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        auto iterator = session_->media_library.find(id);
+        if (iterator == session_->media_library.end()) {
+            return not_found("media asset not found");
+        }
+        result = iterator->second.semantic_index;
+        result.local = true;
+        result.status = "ready";
+        if (result.indexed_segments == 0) {
+            result.indexed_segments = static_cast<int>(iterator->second.segments.size());
+        }
+        iterator->second.semantic_index = result;
+    }
+    session_->mark_changed();
+    Event event;
+    event.kind = EventKind::MediaLibraryChanged;
+    event.timeline_version = session_->edit_session.version();
+    event.affected = {id};
+    event.message = "media semantic index ready";
+    session_->events->emit_event(std::move(event));
+    return result;
 }
 
 base::Status MediaService::remove_media(MediaId id) {

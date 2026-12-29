@@ -281,6 +281,9 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
             for (std::size_t effect_index = 0; effect_index < clip.effects.size();
                  ++effect_index) {
                 const Effect& effect = clip.effects[effect_index];
+                if (!effect.enabled) {
+                    continue;
+                }
                 if (!effect.active_range.empty() &&
                     !effect.active_range.intersect(project_range).has_value()) {
                     continue;

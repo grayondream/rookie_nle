@@ -50,6 +50,9 @@ struct TimelineSelection {
     std::vector<ClipId> clips{};
     std::vector<EffectId> effects{};
     std::vector<TransitionId> transitions{};
+    std::optional<FolderId> folder{};
+    std::optional<ModifierId> modifier{};
+    std::optional<NodeId> node{};
 };
 
 struct SessionState {
@@ -88,6 +91,27 @@ struct EffectSnapshot {
     std::string display_name{};
     FrameRange active_range{};
     ParamSetSnapshot params{};
+    bool enabled{true};
+    std::string node_group_id{};
+};
+
+enum class ModifierCacheState {
+    Cached,
+    Invalid,
+    Computing,
+    Error,
+};
+
+struct ModifierSnapshot {
+    ModifierId id{};
+    ClipId clip_id{};
+    std::string name{};
+    std::string node_group_id{};
+    std::string type{};
+    bool enabled{true};
+    ModifierCacheState cache_state{ModifierCacheState::Cached};
+    FrameRange active_range{};
+    ParamSetSnapshot params{};
 };
 
 struct TransitionSnapshot {
@@ -109,6 +133,10 @@ struct ClipSnapshot {
     ClipFlags flags{};
     std::vector<EffectSnapshot> effects{};
     std::vector<TransitionSnapshot> transitions{};
+    std::string variant{"v1"};
+    std::uint32_t color_rgb{0};
+    bool is_composite{false};
+    std::vector<ModifierSnapshot> modifiers{};
 };
 
 struct TrackSnapshot {
@@ -129,12 +157,25 @@ struct TrackSnapshot {
     std::vector<TrackSnapshot> children{};
 };
 
+struct FolderSnapshot {
+    FolderId id{};
+    std::string name{};
+    std::string icon{};
+    bool expanded{true};
+    FolderId parent_id{};
+    std::map<std::string, std::string> props{};
+    std::vector<TrackId> track_ids{};
+    std::vector<FolderSnapshot> children{};
+};
+
 struct TimelineSnapshot {
     TimelineId id{};
     TimelineVersion version{0};
     Rational frame_rate{30, 1};
     FrameNumber duration{0};
     std::vector<TrackSnapshot> tracks{};
+    std::vector<FolderSnapshot> folders{};
+    std::map<std::string, std::string> ui_state{};
 };
 
 struct PipelinePortSnapshot {
@@ -253,6 +294,67 @@ struct TimelineHierarchyRow {
     std::optional<UUID128> linked_origin_id{};
 };
 
+struct NodeSocketSnapshot {
+    int index{0};
+    std::string name{};
+    SocketType type{SocketType::Media};
+    bool is_field{false};
+    bool connected{false};
+    std::string connected_node{};
+    int connected_socket{0};
+};
+
+struct NodeParamSnapshot {
+    std::string id{};
+    std::string label{};
+    std::string mode{"constant"};
+    std::optional<ParamValue> value{};
+    std::optional<NodeId> field_node{};
+    int field_socket{-1};
+    std::optional<FieldDomain> domain{};
+    bool accepts_field{false};
+};
+
+struct NodeGroupNodeSnapshot {
+    NodeId id{};
+    std::string type{};
+    std::string name{};
+    float x{0.0F};
+    float y{0.0F};
+    std::vector<NodeSocketSnapshot> inputs{};
+    std::vector<NodeSocketSnapshot> outputs{};
+    std::vector<NodeParamSnapshot> params{};
+    std::string cache_state{};
+    std::string error{};
+    bool is_frame{false};
+    bool is_reroute{false};
+    bool is_switch{false};
+    bool is_compare{false};
+    bool is_boolean{false};
+};
+
+struct NodeGroupEdgeSnapshot {
+    NodeId from_node{};
+    int from_socket{0};
+    NodeId to_node{};
+    int to_socket{0};
+    SocketType type{SocketType::Media};
+};
+
+struct NodeGroupSnapshot {
+    NodeGroupId id{};
+    std::string name{};
+    std::string asset_id{};
+    std::vector<NodeGroupNodeSnapshot> nodes{};
+    std::vector<NodeGroupEdgeSnapshot> links{};
+};
+
+struct NodeSocketDescriptor {
+    std::string name{};
+    SocketType type{SocketType::Media};
+    bool is_field{false};
+};
+
 struct TimelineHierarchySnapshot {
     TimelineId id{};
     TimelineVersion version{0};
@@ -331,9 +433,63 @@ struct TransitionDescriptor {
     std::string unavailable_reason{};
 };
 
+struct NodeCatalogEntry {
+    std::string type{};
+    std::string label{};
+    std::string category{};
+    std::vector<NodeSocketDescriptor> inputs{};
+    std::vector<NodeSocketDescriptor> outputs{};
+    std::vector<ParamDescriptor> params{};
+    bool is_frame{false};
+    bool is_reroute{false};
+    bool is_switch{false};
+    bool is_compare{false};
+    bool is_boolean{false};
+};
+
+struct MediaAttributeDescriptor {
+    std::string id{};
+    std::string type{};
+    FieldDomain domain{FieldDomain::Frame};
+};
+
+struct FieldNodeDescriptor {
+    std::string type{};
+    std::string name{};
+    FieldDomain domain{FieldDomain::Frame};
+    std::vector<ParamDescriptor> params{};
+};
+
 struct CommandResult {
     TimelineVersion version{0};
     std::vector<UUID128> affected{};
+};
+
+struct MediaTagSnapshot {
+    std::string key{};
+    std::string label{};
+    float confidence{0.0F};
+
+    bool operator==(const MediaTagSnapshot&) const noexcept = default;
+};
+
+struct SemanticSegmentSnapshot {
+    std::string id{};
+    FrameRange range{};
+    std::string label{};
+    float confidence{0.0F};
+    std::vector<std::string> keywords{};
+
+    bool operator==(const SemanticSegmentSnapshot&) const noexcept = default;
+};
+
+struct MediaSemanticIndexSnapshot {
+    int indexed_segments{0};
+    bool local{true};
+    bool cloud{false};
+    std::string status{"idle"};
+
+    bool operator==(const MediaSemanticIndexSnapshot&) const noexcept = default;
 };
 
 struct MediaAsset {
@@ -347,6 +503,48 @@ struct MediaAsset {
     int sample_rate{0};
     bool offline{false};
     ProxyMode proxy_mode{ProxyMode::Original};
+    std::vector<MediaTagSnapshot> tags{};
+    bool ai_generated{false};
+    std::vector<SemanticSegmentSnapshot> segments{};
+    MediaSemanticIndexSnapshot semantic_index{};
+    std::string thumbnail_path{};
+};
+
+struct MediaSearchQuery {
+    std::string text{};
+    std::optional<std::string> tag{};
+};
+
+struct ChangeChip {
+    std::string label{};
+    std::string kind{};
+};
+
+struct DiffEntry {
+    std::string entity_type{};
+    UUID128 entity_id{};
+    std::string path{};
+    std::string before{};
+    std::string after{};
+};
+
+struct CommitSnapshot {
+    std::string hash{};
+    std::string full_hash{};
+    std::string message{};
+    std::string time{};
+    std::string author{};
+    std::string branch{"main"};
+    std::string status{"past"};
+    std::vector<ChangeChip> changes{};
+    std::vector<DiffEntry> diff{};
+    bool can_rollback{false};
+};
+
+struct BranchSnapshot {
+    std::string name{};
+    std::string head_hash{};
+    bool current{false};
 };
 
 enum class JobKind {

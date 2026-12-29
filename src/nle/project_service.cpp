@@ -56,6 +56,7 @@ base::Result<CommandResult> NleSessionImpl::update_project_settings(
             make_set_project_audio_sample_rate(normalized.audio_sample_rate));
     }
     const std::string label = "Project Settings";
+    const Timeline before_project = formal_timeline();
     if (edit_session.in_transaction()) {
         for (const PrimitiveEditCommand& primitive : primitives) {
             const base::Status status = edit_session.apply(primitive, label);
@@ -87,6 +88,7 @@ base::Result<CommandResult> NleSessionImpl::update_project_settings(
     publish_formal_snapshot();
     mark_changed();
     sync_settings_from_timeline();
+    record_commit(*this, before_project, label);
     Event changed_event;
     changed_event.kind = EventKind::ProjectChanged;
     changed_event.timeline_version = edit_session.version();
@@ -124,6 +126,103 @@ base::Result<CommandResult> ProjectService::set_settings(ProjectSettings setting
         return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
     }
     return session_->update_project_settings(settings);
+}
+
+base::Result<std::vector<CommitSnapshot>> ProjectService::commits() const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    std::vector<CommitRecord> records;
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        records = session_->commit_history_;
+    }
+    std::vector<CommitSnapshot> result;
+    result.reserve(records.size());
+    for (std::size_t index = 0; index < records.size(); ++index) {
+        const CommitRecord& record = records[index];
+        CommitSnapshot snapshot;
+        snapshot.hash = record.hash;
+        snapshot.full_hash = record.full_hash;
+        snapshot.message = record.message;
+        snapshot.time = record.time;
+        snapshot.author = record.author;
+        snapshot.branch = record.branch;
+        snapshot.status = index + 1 == records.size() ? "current" : "past";
+        snapshot.changes = record.changes;
+        snapshot.diff = record.diff;
+        snapshot.can_rollback = false;
+        result.push_back(std::move(snapshot));
+    }
+    return result;
+}
+
+base::Result<std::vector<BranchSnapshot>> ProjectService::branches() const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    std::vector<CommitRecord> records;
+    std::string current_branch;
+    {
+        const std::lock_guard<std::mutex> lock(session_->state_mutex);
+        records = session_->commit_history_;
+        current_branch = session_->current_branch_;
+    }
+    BranchSnapshot branch;
+    branch.name = current_branch;
+    branch.current = true;
+    if (!records.empty()) {
+        branch.head_hash = records.back().hash;
+    }
+    return std::vector<BranchSnapshot>{branch};
+}
+
+base::Result<CommitSnapshot> ProjectService::preview_commit(std::string_view hash) const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    const std::lock_guard<std::mutex> lock(session_->state_mutex);
+    for (std::size_t index = 0; index < session_->commit_history_.size(); ++index) {
+        const CommitRecord& record = session_->commit_history_[index];
+        if (record.hash != hash && record.full_hash != hash) {
+            continue;
+        }
+        CommitSnapshot snapshot;
+        snapshot.hash = record.hash;
+        snapshot.full_hash = record.full_hash;
+        snapshot.message = record.message;
+        snapshot.time = record.time;
+        snapshot.author = record.author;
+        snapshot.branch = record.branch;
+        snapshot.status = index + 1 == session_->commit_history_.size() ? "current" : "past";
+        snapshot.changes = record.changes;
+        snapshot.diff = record.diff;
+        snapshot.can_rollback = false;
+        return snapshot;
+    }
+    return base::Status::error(base::ErrorCode::kNotFound, "commit not found");
+}
+
+base::Result<std::vector<DiffEntry>> ProjectService::compare_commits(
+    std::string_view from_hash, std::string_view to_hash) const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    const std::lock_guard<std::mutex> lock(session_->state_mutex);
+    const CommitRecord* from = nullptr;
+    const CommitRecord* to = nullptr;
+    for (const CommitRecord& record : session_->commit_history_) {
+        if (record.hash == from_hash || record.full_hash == from_hash) {
+            from = &record;
+        }
+        if (record.hash == to_hash || record.full_hash == to_hash) {
+            to = &record;
+        }
+    }
+    if (from == nullptr || to == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotFound, "commit not found");
+    }
+    return compute_timeline_diff(from->snapshot, to->snapshot);
 }
 
 namespace {

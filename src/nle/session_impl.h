@@ -60,6 +60,18 @@ private:
     std::uint64_t next_subscriber_id_{1};
 };
 
+struct CommitRecord {
+    std::string hash{};
+    std::string full_hash{};
+    std::string message{};
+    std::string time{};
+    std::string author{"用户"};
+    std::string branch{"main"};
+    std::vector<ChangeChip> changes{};
+    std::vector<DiffEntry> diff{};
+    Timeline snapshot{};
+};
+
 struct NleSessionImpl : public std::enable_shared_from_this<NleSessionImpl> {
     ~NleSessionImpl();
     SessionOptions options{};
@@ -90,6 +102,9 @@ struct NleSessionImpl : public std::enable_shared_from_this<NleSessionImpl> {
     bool transaction_project_changed_{false};
 
     TimelineSelection selection_{};
+    std::vector<CommitRecord> commit_history_{};
+    Timeline transaction_before_{};
+    std::string current_branch_{"main"};
     FrameNumber playhead_{0};
     bool playing_{false};
     FrameNumber playback_start_{0};
@@ -173,5 +188,9 @@ struct NleSessionImpl : public std::enable_shared_from_this<NleSessionImpl> {
 
 std::shared_ptr<EventHub> event_hub_of(NleSessionImpl* session);
 void refresh_preview_frame(NleSessionImpl& session);
+void record_commit(NleSessionImpl& session, const Timeline& before, const std::string& message);
+[[nodiscard]] std::vector<DiffEntry> compute_timeline_diff(const Timeline& before,
+                                                           const Timeline& after);
+[[nodiscard]] std::vector<ChangeChip> make_change_chips(const std::vector<DiffEntry>& diff);
 
 }  // namespace rookie::nle

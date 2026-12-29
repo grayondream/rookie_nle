@@ -295,6 +295,290 @@ base::Status validate_split_clip(const Timeline& timeline, const Clip& clip,
     return base::Status::success();
 }
 
+std::string type_code(EffectType type) {
+    switch (type) {
+        case EffectType::Blur: return "blur";
+        case EffectType::Brightness: return "brightness";
+        case EffectType::Contrast: return "contrast";
+        case EffectType::Saturation: return "saturation";
+        case EffectType::Invert: return "invert";
+        case EffectType::ColorConvert: return "color_convert";
+        case EffectType::Scale: return "scale";
+        case EffectType::ModelSegmentation: return "model_segmentation";
+        case EffectType::ModelGeneric: return "model_generic";
+        case EffectType::Custom: return "custom";
+        case EffectType::Sticker: return "sticker";
+        case EffectType::Rotate: return "rotate";
+        case EffectType::Grayscale: return "grayscale";
+        case EffectType::Starlight: return "starlight";
+    }
+    return "custom";
+}
+
+NodeSocketDescriptor socket_desc(std::string name, SocketType type, bool is_field = false) {
+    NodeSocketDescriptor socket;
+    socket.name = std::move(name);
+    socket.type = type;
+    socket.is_field = is_field;
+    return socket;
+}
+
+ParamDescriptor float_param(std::string id, std::string label, float default_value) {
+    ParamDescriptor param;
+    param.id = std::move(id);
+    param.label = std::move(label);
+    param.type = ParamValueType::Float;
+    param.default_value = default_value;
+    param.animatable = true;
+    return param;
+}
+
+ParamDescriptor int_param(std::string id, std::string label, std::int64_t default_value) {
+    ParamDescriptor param;
+    param.id = std::move(id);
+    param.label = std::move(label);
+    param.type = ParamValueType::Int;
+    param.default_value = default_value;
+    return param;
+}
+
+ParamDescriptor string_param(std::string id, std::string label, std::string default_value) {
+    ParamDescriptor param;
+    param.id = std::move(id);
+    param.label = std::move(label);
+    param.type = ParamValueType::String;
+    param.default_value = std::move(default_value);
+    return param;
+}
+
+std::vector<NodeCatalogEntry> build_node_catalog() {
+    std::vector<NodeCatalogEntry> catalog;
+    auto add = [&catalog](std::string type, std::string label, std::string category) -> auto& {
+        NodeCatalogEntry entry;
+        entry.type = std::move(type);
+        entry.label = std::move(label);
+        entry.category = std::move(category);
+        catalog.push_back(std::move(entry));
+        return catalog.back();
+    };
+    {
+        auto& entry = add("group_input", "Group Input", "基础");
+        entry.outputs.push_back(socket_desc("Media", SocketType::Media));
+    }
+    {
+        auto& entry = add("group_output", "Group Output", "基础");
+        entry.inputs.push_back(socket_desc("Media", SocketType::Media));
+    }
+    {
+        auto& entry = add("effect", "Effect", "基础");
+        entry.inputs.push_back(socket_desc("Media", SocketType::Media));
+        entry.outputs.push_back(socket_desc("Media", SocketType::Media));
+        entry.params.push_back(float_param("amount", "Amount", 0.5F));
+    }
+    {
+        auto& entry = add("transform", "Transform", "基础");
+        entry.inputs.push_back(socket_desc("Media", SocketType::Media));
+        entry.outputs.push_back(socket_desc("Media", SocketType::Media));
+        entry.params.push_back(float_param("position_x", "Position X", 0.0F));
+        entry.params.push_back(float_param("position_y", "Position Y", 0.0F));
+        entry.params.push_back(float_param("scale", "Scale", 1.0F));
+        entry.params.push_back(float_param("rotate", "Rotate", 0.0F));
+    }
+    {
+        auto& entry = add("reroute", "Reroute", "基础");
+        entry.inputs.push_back(socket_desc("In", SocketType::Media));
+        entry.outputs.push_back(socket_desc("Out", SocketType::Media));
+        entry.is_reroute = true;
+    }
+    {
+        auto& entry = add("frame", "Frame", "基础");
+        entry.inputs.push_back(socket_desc("In", SocketType::Media));
+        entry.outputs.push_back(socket_desc("Out", SocketType::Media));
+        entry.is_frame = true;
+    }
+    {
+        auto& entry = add("switch", "Switch", "基础");
+        entry.inputs.push_back(socket_desc("Input A", SocketType::Media));
+        entry.inputs.push_back(socket_desc("Input B", SocketType::Media));
+        entry.inputs.push_back(socket_desc("Condition", SocketType::Bool));
+        entry.outputs.push_back(socket_desc("Out", SocketType::Media));
+        entry.params.push_back(int_param("index", "Index", 0));
+        entry.is_switch = true;
+    }
+    {
+        auto& entry = add("compare", "Compare", "基础");
+        entry.inputs.push_back(socket_desc("A", SocketType::Media));
+        entry.inputs.push_back(socket_desc("B", SocketType::Media));
+        entry.outputs.push_back(socket_desc("Result", SocketType::Mask));
+        entry.is_compare = true;
+    }
+    {
+        auto& entry = add("boolean", "Boolean", "基础");
+        entry.inputs.push_back(socket_desc("A", SocketType::Bool));
+        entry.inputs.push_back(socket_desc("B", SocketType::Bool));
+        entry.outputs.push_back(socket_desc("Out", SocketType::Bool));
+        entry.params.push_back(string_param("op", "Operator", "and"));
+        entry.is_boolean = true;
+    }
+    struct FieldEntry {
+        const char* type;
+        const char* label;
+        FieldDomain domain;
+        std::vector<ParamDescriptor> params;
+    };
+    const std::vector<FieldEntry> fields = {
+        {"field.math", "Math", FieldDomain::Frame, {string_param("op", "Operator", "add")}},
+        {"field.map_range", "Map Range", FieldDomain::Pixel,
+         {float_param("in_min", "In Min", 0.0F), float_param("in_max", "In Max", 1.0F),
+          float_param("out_min", "Out Min", 0.0F), float_param("out_max", "Out Max", 1.0F)}},
+        {"field.clamp", "Clamp", FieldDomain::Pixel,
+         {float_param("min", "Min", 0.0F), float_param("max", "Max", 1.0F)}},
+        {"field.mix", "Mix", FieldDomain::Pixel,
+         {float_param("factor", "Factor", 0.5F)}},
+        {"field.noise", "Noise", FieldDomain::Pixel,
+         {float_param("scale", "Scale", 1.0F), int_param("seed", "Seed", 0)}},
+        {"field.attribute", "Attribute", FieldDomain::Clip,
+         {string_param("name", "Attribute", "name")}},
+        {"field.constant", "Constant", FieldDomain::Frame,
+         {float_param("value", "Value", 0.0F)}},
+    };
+    for (const FieldEntry& field : fields) {
+        auto& entry = add(field.type, field.label, "Field");
+        entry.inputs.push_back(socket_desc("Input", SocketType::Float));
+        entry.outputs.push_back(socket_desc("Field", SocketType::Field, true));
+        entry.params = field.params;
+    }
+    return catalog;
+}
+
+const NodeCatalogEntry* find_catalog_entry(const std::vector<NodeCatalogEntry>& catalog,
+                                           const std::string& type) {
+    for (const NodeCatalogEntry& entry : catalog) {
+        if (entry.type == type) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+ParamValue default_param_value(const ParamDescriptor& descriptor) {
+    if (descriptor.type == ParamValueType::Int) {
+        const auto* value = std::get_if<std::int64_t>(&descriptor.default_value);
+        return value != nullptr ? *value : std::int64_t{0};
+    }
+    if (descriptor.type == ParamValueType::Bool) {
+        const auto* value = std::get_if<bool>(&descriptor.default_value);
+        return value != nullptr ? *value : false;
+    }
+    if (descriptor.type == ParamValueType::String) {
+        const auto* value = std::get_if<std::string>(&descriptor.default_value);
+        return value != nullptr ? *value : std::string{};
+    }
+    const auto* value = std::get_if<float>(&descriptor.default_value);
+    return value != nullptr ? *value : 0.0F;
+}
+
+GraphNode make_catalog_node(const NodeCatalogEntry& entry, const NodeId& id) {
+    GraphNode node;
+    node.id = id;
+    node.type = entry.type;
+    node.name = entry.label;
+    node.is_frame = entry.is_frame;
+    node.is_reroute = entry.is_reroute;
+    node.is_switch = entry.is_switch;
+    node.is_compare = entry.is_compare;
+    node.is_boolean = entry.is_boolean;
+    for (const NodeSocketDescriptor& socket : entry.inputs) {
+        node.inputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
+    }
+    for (const NodeSocketDescriptor& socket : entry.outputs) {
+        node.outputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
+    }
+    for (const ParamDescriptor& descriptor : entry.params) {
+        GraphParam param;
+        param.id = descriptor.id;
+        param.label = descriptor.label;
+        param.mode = "constant";
+        param.value = default_param_value(descriptor);
+        param.accepts_field = descriptor.type == ParamValueType::Float;
+        if (param.accepts_field) {
+            param.domain = FieldDomain::Pixel;
+        }
+        node.params.push_back(std::move(param));
+    }
+    return node;
+}
+
+NodeGroup make_node_group_for_effect(const Effect& effect, const std::string& display_name) {
+    NodeGroup group;
+    group.id = generate_uuid_v7();
+    group.name = display_name;
+    group.asset_id = type_code(effect.type);
+    const auto catalog = build_node_catalog();
+    const auto append_node = [&catalog, &group](const std::string& type) -> std::string {
+        const NodeCatalogEntry* entry = find_catalog_entry(catalog, type);
+        if (entry == nullptr) {
+            return {};
+        }
+        GraphNode node = make_catalog_node(*entry, generate_uuid_v7());
+        const std::string id = node.id.to_string();
+        group.nodes.push_back(std::move(node));
+        return id;
+    };
+    append_node("group_input");
+    const std::string effect_node_id = append_node("effect");
+    append_node("group_output");
+    if (auto descriptor = effect_descriptor(effect.type); descriptor.ok()) {
+        for (GraphNode& node : group.nodes) {
+            if (node.id.to_string() != effect_node_id) {
+                continue;
+            }
+            node.name = display_name;
+            for (GraphParam& param : node.params) {
+                const auto iterator = effect.params.constants.find(param.id);
+                if (iterator != effect.params.constants.end()) {
+                    param.value = iterator->second;
+                }
+            }
+        }
+    }
+    return group;
+}
+
+
+GraphNode* find_graph_node(NodeGroup& group, const NodeId& id) {
+    for (GraphNode& node : group.nodes) {
+        if (node.id == id) {
+            return &node;
+        }
+    }
+    return nullptr;
+}
+
+GraphParam* find_graph_param(GraphNode& node, const std::string& name) {
+    for (GraphParam& param : node.params) {
+        if (param.id == name) {
+            return &param;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<Folder> folders_without_tracks(const std::vector<Folder>& folders,
+                                           const std::vector<TrackId>& removed) {
+    std::vector<Folder> result = folders;
+    for (Folder& folder : result) {
+        folder.tracks.erase(
+            std::remove_if(folder.tracks.begin(), folder.tracks.end(),
+                           [&removed](const TrackId& id) {
+                               return std::find(removed.begin(), removed.end(), id) !=
+                                      removed.end();
+                           }),
+            folder.tracks.end());
+    }
+    return result;
+}
+
 base::Status translate_impl(const NleSessionImpl& session, const Timeline& timeline,
                             const EditCommand& command, std::vector<PrimitiveEditCommand>& out,
                             std::vector<UUID128>& affected) {
@@ -366,8 +650,22 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     track.link_state = TrackLinkState::Linked;
                     track.linked_track_id = *item.parent;
                 }
+                const TrackId new_track_id = track.id;
                 out.push_back(make_add_track(std::move(track)));
-                affected.push_back(out.back().target);
+                affected.push_back(new_track_id);
+                if (item.folder.has_value() && !item.folder->is_nil()) {
+                    if (timeline.find_folder(*item.folder) == nullptr) {
+                        return not_found("folder not found");
+                    }
+                    std::vector<Folder> folders = timeline.folders;
+                    for (Folder& folder : folders) {
+                        if (folder.id == *item.folder) {
+                            folder.tracks.push_back(new_track_id);
+                        }
+                    }
+                    out.push_back(make_replace_folders(std::move(folders)));
+                    affected.push_back(*item.folder);
+                }
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RemoveTrackCommand>) {
                 if (timeline.find_track(item.track) == nullptr) {
@@ -400,6 +698,12 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 }
                 out.push_back(make_remove_track(item.track));
                 affected.push_back(item.track);
+                if (!timeline.folders.empty()) {
+                    std::vector<Folder> folders = folders_without_tracks(timeline.folders, removed_ids);
+                    if (folders != timeline.folders) {
+                        out.push_back(make_replace_folders(std::move(folders)));
+                    }
+                }
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, MoveTrackCommand>) {
                 const Track* moving = timeline.find_track(item.track);
@@ -850,8 +1154,15 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!status.ok()) {
                     return status;
                 }
-                out.push_back(make_add_effect(item.clip, effect.value()));
+                Effect created = effect.value();
+                const NodeGroup group = make_node_group_for_effect(created, descriptor.value().name);
+                created.node_group_id = group.id.to_string();
+                out.push_back(make_add_effect(item.clip, created));
+                auto groups = timeline.node_groups;
+                groups.push_back(group);
+                out.push_back(make_replace_node_groups(std::move(groups)));
                 affected.push_back(effect_id);
+                affected.push_back(group.id);
                 affected.push_back(item.clip);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RemoveEffectCommand>) {
@@ -1007,8 +1318,15 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!status.ok()) {
                     return status;
                 }
-                out.push_back(make_add_track_effect(item.track, effect.value()));
+                Effect created = effect.value();
+                const NodeGroup group = make_node_group_for_effect(created, descriptor.value().name);
+                created.node_group_id = group.id.to_string();
+                out.push_back(make_add_track_effect(item.track, created));
+                auto groups = timeline.node_groups;
+                groups.push_back(group);
+                out.push_back(make_replace_node_groups(std::move(groups)));
                 affected.push_back(effect_id);
+                affected.push_back(group.id);
                 affected.push_back(item.track);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RemoveTrackEffectCommand>) {
@@ -1188,6 +1506,562 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 affected.push_back(item.transition);
                 affected.push_back(item.clip);
                 return base::Status::success();
+            } else if constexpr (std::is_same_v<T, CreateFolderCommand>) {
+                const FolderId id = item.id.is_nil() ? generate_uuid_v7() : item.id;
+                if (timeline.find_folder(id) != nullptr) {
+                    return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                               "folder already exists");
+                }
+                std::vector<Folder> folders = timeline.folders;
+                Folder folder;
+                folder.id = id;
+                folder.name = item.name.empty() ? "新建文件夹" : item.name;
+                affected.push_back(id);
+                if (item.parent.has_value() && !item.parent->is_nil()) {
+                    const Folder* parent = timeline.find_folder(*item.parent);
+                    if (parent == nullptr) {
+                        return not_found("parent folder not found");
+                    }
+                    folder.parent_id = parent->id;
+                    for (Folder& candidate : folders) {
+                        if (candidate.id == *item.parent) {
+                            candidate.children.push_back(id);
+                        }
+                    }
+                    affected.push_back(*item.parent);
+                }
+                folders.push_back(std::move(folder));
+                out.push_back(make_replace_folders(std::move(folders)));
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, RenameFolderCommand>) {
+                const Folder* folder = timeline.find_folder(item.folder);
+                if (folder == nullptr) {
+                    return not_found("folder not found");
+                }
+                if (item.name.empty()) {
+                    return invalid("folder name is empty");
+                }
+                std::vector<Folder> folders = timeline.folders;
+                for (Folder& candidate : folders) {
+                    if (candidate.id == item.folder) {
+                        candidate.name = item.name;
+                    }
+                }
+                out.push_back(make_replace_folders(std::move(folders)));
+                affected.push_back(item.folder);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, RemoveFolderCommand>) {
+                const Folder* folder = timeline.find_folder(item.folder);
+                if (folder == nullptr) {
+                    return not_found("folder not found");
+                }
+                std::vector<FolderId> removed_folders;
+                std::vector<TrackId> moved_tracks;
+                std::vector<FolderId> stack{item.folder};
+                while (!stack.empty()) {
+                    const FolderId current = stack.back();
+                    stack.pop_back();
+                    const Folder* candidate = timeline.find_folder(current);
+                    if (candidate == nullptr) {
+                        continue;
+                    }
+                    removed_folders.push_back(current);
+                    moved_tracks.insert(moved_tracks.end(), candidate->tracks.begin(),
+                                        candidate->tracks.end());
+                    for (const FolderId& child : candidate->children) {
+                        stack.push_back(child);
+                    }
+                }
+                if (!item.cascade &&
+                    (removed_folders.size() > 1 ||
+                     !folder->tracks.empty())) {
+                    return invalid("folder is not empty; cascade is disabled");
+                }
+                std::vector<Folder> folders;
+                for (const Folder& candidate : timeline.folders) {
+                    if (std::find(removed_folders.begin(), removed_folders.end(),
+                                  candidate.id) != removed_folders.end()) {
+                        continue;
+                    }
+                    folders.push_back(candidate);
+                }
+                for (Folder& candidate : folders) {
+                    candidate.children.erase(
+                        std::remove_if(candidate.children.begin(), candidate.children.end(),
+                                       [&removed_folders](const FolderId& id) {
+                                           return std::find(removed_folders.begin(),
+                                                            removed_folders.end(),
+                                                            id) != removed_folders.end();
+                                       }),
+                        candidate.children.end());
+                }
+                if (folder->parent_id.has_value()) {
+                    for (Folder& candidate : folders) {
+                        if (candidate.id == *folder->parent_id) {
+                            for (const TrackId& track_id : moved_tracks) {
+                                candidate.tracks.push_back(track_id);
+                            }
+                        }
+                    }
+                }
+                out.push_back(make_replace_folders(std::move(folders)));
+                affected.push_back(item.folder);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, MoveFolderCommand>) {
+                const Folder* folder = timeline.find_folder(item.folder);
+                if (folder == nullptr) {
+                    return not_found("folder not found");
+                }
+                const std::optional<FolderId> new_parent =
+                    item.new_parent.has_value() && !item.new_parent->is_nil()
+                        ? item.new_parent
+                        : std::nullopt;
+                if (new_parent.has_value()) {
+                    if (*new_parent == item.folder || timeline.find_folder(*new_parent) == nullptr) {
+                        return invalid("folder move target is invalid");
+                    }
+                    const Folder* current = timeline.find_folder(*new_parent);
+                    std::size_t steps = 0;
+                    while (current != nullptr && current->parent_id.has_value() &&
+                           steps++ <= timeline.folders.size()) {
+                        if (*current->parent_id == item.folder) {
+                            return invalid("folder cannot move into its descendant");
+                        }
+                        current = timeline.find_folder(*current->parent_id);
+                    }
+                }
+                std::vector<Folder> folders = timeline.folders;
+                for (Folder& candidate : folders) {
+                    candidate.children.erase(
+                        std::remove(candidate.children.begin(), candidate.children.end(),
+                                    item.folder),
+                        candidate.children.end());
+                }
+                for (Folder& candidate : folders) {
+                    if (candidate.id == item.folder) {
+                        candidate.parent_id = new_parent;
+                    }
+                }
+                if (new_parent.has_value()) {
+                    for (Folder& candidate : folders) {
+                        if (candidate.id == *new_parent) {
+                            candidate.children.push_back(item.folder);
+                        }
+                    }
+                }
+                out.push_back(make_replace_folders(std::move(folders)));
+                affected.push_back(item.folder);
+                if (new_parent.has_value()) {
+                    affected.push_back(*new_parent);
+                }
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetFolderExpandedCommand>) {
+                if (timeline.find_folder(item.folder) == nullptr) {
+                    return not_found("folder not found");
+                }
+                std::vector<Folder> folders = timeline.folders;
+                for (Folder& candidate : folders) {
+                    if (candidate.id == item.folder) {
+                        candidate.expanded = item.expanded;
+                    }
+                }
+                out.push_back(make_replace_folders(std::move(folders)));
+                affected.push_back(item.folder);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, MoveTrackToFolderCommand>) {
+                if (timeline.find_track(item.track) == nullptr) {
+                    return not_found("track not found");
+                }
+                const std::optional<FolderId> target =
+                    item.folder.has_value() && !item.folder->is_nil() ? item.folder : std::nullopt;
+                if (target.has_value() && timeline.find_folder(*target) == nullptr) {
+                    return not_found("folder not found");
+                }
+                std::vector<Folder> folders = timeline.folders;
+                for (Folder& candidate : folders) {
+                    candidate.tracks.erase(
+                        std::remove(candidate.tracks.begin(), candidate.tracks.end(),
+                                    item.track),
+                        candidate.tracks.end());
+                }
+                if (target.has_value()) {
+                    for (Folder& candidate : folders) {
+                        if (candidate.id != *target) {
+                            continue;
+                        }
+                        const int count = static_cast<int>(candidate.tracks.size());
+                        const int index = item.index < 0 ? count : item.index;
+                        if (index > count) {
+                            return invalid("track folder index is out of range");
+                        }
+                        candidate.tracks.insert(candidate.tracks.begin() + index, item.track);
+                    }
+                    affected.push_back(*target);
+                }
+                out.push_back(make_replace_folders(std::move(folders)));
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetModifierEnabledCommand>) {
+                const Clip* clip = timeline.find_clip(item.clip);
+                if (clip == nullptr) {
+                    return not_found("clip not found");
+                }
+                const auto iterator = std::find_if(
+                    clip->effects.begin(), clip->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.modifier; });
+                if (iterator == clip->effects.end()) {
+                    return not_found("modifier not found");
+                }
+                out.push_back(make_set_effect_enabled(item.clip, item.modifier, item.enabled));
+                affected.push_back(item.modifier);
+                affected.push_back(item.clip);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, CopyModifierCommand>) {
+                const Clip* clip = timeline.find_clip(item.clip);
+                if (clip == nullptr) {
+                    return not_found("clip not found");
+                }
+                const auto iterator = std::find_if(
+                    clip->effects.begin(), clip->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.modifier; });
+                if (iterator == clip->effects.end()) {
+                    return not_found("modifier not found");
+                }
+                const int count = static_cast<int>(clip->effects.size());
+                const int index = item.target_index.value_or(count);
+                if (index < 0 || index > count) {
+                    return invalid("modifier target index is out of range");
+                }
+                Effect copy = *iterator;
+                copy.id = generate_uuid_v7();
+                std::vector<NodeGroup> groups = timeline.node_groups;
+                NodeGroupId new_group_id{};
+                for (const NodeGroup& group : timeline.node_groups) {
+                    if (group.id.to_string() == iterator->node_group_id) {
+                        NodeGroup cloned = group;
+                        cloned.id = generate_uuid_v7();
+                        new_group_id = cloned.id;
+                        cloned.name = group.name + " Copy";
+                        std::unordered_map<UUID128, NodeId, UUID128Hash> remap;
+                        for (GraphNode& node : cloned.nodes) {
+                            const NodeId old_id = node.id;
+                            node.id = generate_uuid_v7();
+                            remap[old_id] = node.id;
+                        }
+                        for (GraphLink& link : cloned.links) {
+                            if (remap.contains(link.from_node)) {
+                                link.from_node = remap[link.from_node];
+                            }
+                            if (remap.contains(link.to_node)) {
+                                link.to_node = remap[link.to_node];
+                            }
+                        }
+                        for (GraphNode& node : cloned.nodes) {
+                            for (GraphParam& param : node.params) {
+                                if (param.field_node.has_value() &&
+                                    remap.contains(*param.field_node)) {
+                                    param.field_node = remap[*param.field_node];
+                                }
+                            }
+                        }
+                        groups.push_back(std::move(cloned));
+                        break;
+                    }
+                }
+                if (!new_group_id.is_nil()) {
+                    copy.node_group_id = new_group_id.to_string();
+                }
+                out.push_back(make_add_effect(item.clip, copy, index));
+                if (!new_group_id.is_nil()) {
+                    out.push_back(make_replace_node_groups(std::move(groups)));
+                    affected.push_back(new_group_id);
+                }
+                affected.push_back(copy.id);
+                affected.push_back(item.clip);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, CreateNodeGroupCommand>) {
+                const NodeGroupId id = item.id.is_nil() ? generate_uuid_v7() : item.id;
+                if (timeline.find_node_group(id) != nullptr) {
+                    return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                               "node group already exists");
+                }
+                const auto catalog = build_node_catalog();
+                NodeGroup group;
+                group.id = id;
+                group.name = item.name.empty() ? "Node Group" : item.name;
+                group.asset_id = item.asset_id;
+                for (const std::string type : {"group_input", "group_output"}) {
+                    const NodeCatalogEntry* entry = find_catalog_entry(catalog, type);
+                    if (entry != nullptr) {
+                        group.nodes.push_back(make_catalog_node(*entry, generate_uuid_v7()));
+                    }
+                }
+                auto groups = timeline.node_groups;
+                groups.push_back(std::move(group));
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(id);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, AddNodeCommand>) {
+                if (timeline.find_node_group(item.group) == nullptr) {
+                    return not_found("node group not found");
+                }
+                const auto catalog = build_node_catalog();
+                const NodeCatalogEntry* entry = find_catalog_entry(catalog, item.type);
+                if (entry == nullptr) {
+                    return not_found("node type is not registered");
+                }
+                const NodeId id = item.id.is_nil() ? generate_uuid_v7() : item.id;
+                auto groups = timeline.node_groups;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    if (find_graph_node(group, id) != nullptr) {
+                        return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                                   "node already exists in group");
+                    }
+                    GraphNode node = make_catalog_node(*entry, id);
+                    node.x = item.x;
+                    node.y = item.y;
+                    group.nodes.push_back(std::move(node));
+                    break;
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(id);
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, RemoveNodeCommand>) {
+                auto groups = timeline.node_groups;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    const GraphNode* node = find_graph_node(group, item.node);
+                    if (node == nullptr) {
+                        return not_found("node not found");
+                    }
+                    if (node->type == "group_input" || node->type == "group_output") {
+                        return invalid("cannot remove group input or output node");
+                    }
+                    if (node->is_frame) {
+                        for (const GraphNode& candidate : group.nodes) {
+                            if (candidate.is_frame && candidate.id != item.node) {
+                                return invalid("only one frame node is allowed in a group");
+                            }
+                        }
+                    }
+                    group.links.erase(
+                        std::remove_if(group.links.begin(), group.links.end(),
+                                       [&item](const GraphLink& link) {
+                                           return link.from_node == item.node ||
+                                                  link.to_node == item.node;
+                                       }),
+                        group.links.end());
+                    group.nodes.erase(
+                        std::remove_if(group.nodes.begin(), group.nodes.end(),
+                                       [&item](const GraphNode& candidate) {
+                                           return candidate.id == item.node;
+                                       }),
+                        group.nodes.end());
+                    break;
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.node);
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, MoveNodeCommand>) {
+                auto groups = timeline.node_groups;
+                bool found = false;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    GraphNode* node = find_graph_node(group, item.node);
+                    if (node == nullptr) {
+                        return not_found("node not found");
+                    }
+                    node->x = item.x;
+                    node->y = item.y;
+                    found = true;
+                    break;
+                }
+                if (!found) {
+                    return not_found("node group not found");
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.node);
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, ConnectSocketsCommand>) {
+                auto groups = timeline.node_groups;
+                bool found = false;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    const GraphNode* from = find_graph_node(group, item.from);
+                    const GraphNode* to = find_graph_node(group, item.to);
+                    if (from == nullptr || to == nullptr) {
+                        return not_found("node not found");
+                    }
+                    if (item.from_socket < 0 ||
+                        item.from_socket >= static_cast<int>(from->outputs.size()) ||
+                        item.to_socket < 0 ||
+                        item.to_socket >= static_cast<int>(to->inputs.size())) {
+                        return invalid("socket index is out of range");
+                    }
+                    const SocketType type =
+                        from->outputs[static_cast<std::size_t>(item.from_socket)].type;
+                    if (type != to->inputs[static_cast<std::size_t>(item.to_socket)].type) {
+                        return invalid("socket types do not match");
+                    }
+                    for (const GraphLink& link : group.links) {
+                        if (link.from_node == item.from && link.from_socket == item.from_socket &&
+                            link.to_node == item.to && link.to_socket == item.to_socket) {
+                            return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                                       "socket link already exists");
+                        }
+                    }
+                    group.links.push_back(GraphLink{item.from, item.from_socket, item.to,
+                                                    item.to_socket, type});
+                    found = true;
+                    break;
+                }
+                if (!found) {
+                    return not_found("node group not found");
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, DisconnectSocketsCommand>) {
+                auto groups = timeline.node_groups;
+                bool found = false;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    const auto before = group.links.size();
+                    group.links.erase(
+                        std::remove_if(group.links.begin(), group.links.end(),
+                                       [&item](const GraphLink& link) {
+                                           return link.from_node == item.from &&
+                                                  link.from_socket == item.from_socket &&
+                                                  link.to_node == item.to &&
+                                                  link.to_socket == item.to_socket;
+                                       }),
+                        group.links.end());
+                    if (group.links.size() == before) {
+                        return not_found("socket link not found");
+                    }
+                    found = true;
+                    break;
+                }
+                if (!found) {
+                    return not_found("node group not found");
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetNodeParamCommand>) {
+                auto groups = timeline.node_groups;
+                bool found = false;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    GraphNode* node = find_graph_node(group, item.node);
+                    if (node == nullptr) {
+                        return not_found("node not found");
+                    }
+                    GraphParam* param = find_graph_param(*node, item.param);
+                    if (param == nullptr) {
+                        return not_found("node parameter not found");
+                    }
+                    param->value = item.value;
+                    param->mode = "constant";
+                    param->field_node.reset();
+                    param->field_socket = -1;
+                    found = true;
+                    break;
+                }
+                if (!found) {
+                    return not_found("node group not found");
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.node);
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, SetNodeFieldLinkCommand>) {
+                auto groups = timeline.node_groups;
+                bool found = false;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    GraphNode* node = find_graph_node(group, item.node);
+                    if (node == nullptr) {
+                        return not_found("node not found");
+                    }
+                    GraphParam* param = find_graph_param(*node, item.param);
+                    if (param == nullptr) {
+                        return not_found("node parameter not found");
+                    }
+                    if (!param->accepts_field) {
+                        return invalid("node parameter does not accept a field");
+                    }
+                    const GraphNode* field_node = find_graph_node(group, item.field);
+                    if (field_node == nullptr) {
+                        return not_found("field node not found");
+                    }
+                    if (item.socket < 0 ||
+                        item.socket >= static_cast<int>(field_node->outputs.size()) ||
+                        field_node->outputs[static_cast<std::size_t>(item.socket)].type !=
+                            SocketType::Field) {
+                        return invalid("field socket is invalid");
+                    }
+                    param->mode = "field";
+                    param->field_node = item.field;
+                    param->field_socket = item.socket;
+                    param->domain = item.domain;
+                    found = true;
+                    break;
+                }
+                if (!found) {
+                    return not_found("node group not found");
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.node);
+                affected.push_back(item.group);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, ClearNodeFieldLinkCommand>) {
+                auto groups = timeline.node_groups;
+                bool found = false;
+                for (NodeGroup& group : groups) {
+                    if (group.id != item.group) {
+                        continue;
+                    }
+                    GraphNode* node = find_graph_node(group, item.node);
+                    if (node == nullptr) {
+                        return not_found("node not found");
+                    }
+                    GraphParam* param = find_graph_param(*node, item.param);
+                    if (param == nullptr) {
+                        return not_found("node parameter not found");
+                    }
+                    param->mode = "constant";
+                    param->field_node.reset();
+                    param->field_socket = -1;
+                    param->domain.reset();
+                    found = true;
+                    break;
+                }
+                if (!found) {
+                    return not_found("node group not found");
+                }
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(item.node);
+                affected.push_back(item.group);
+                return base::Status::success();
             } else {
                 return base::Status::error(base::ErrorCode::kNotImplemented,
                                            "command is not handled by edit service");
@@ -1246,6 +2120,37 @@ void prune_selection(TimelineSelection& selection, const Timeline& timeline) {
                            return !found;
                        }),
         selection.transitions.end());
+    if (selection.folder.has_value() && timeline.find_folder(*selection.folder) == nullptr) {
+        selection.folder.reset();
+    }
+    if (selection.modifier.has_value()) {
+        bool found = false;
+        for (const Track& track : timeline.tracks) {
+            for (const Clip& clip : track.clips) {
+                for (const Effect& effect : clip.effects) {
+                    if (effect.id == *selection.modifier) {
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            selection.modifier.reset();
+        }
+    }
+    if (selection.node.has_value()) {
+        bool found = false;
+        for (const NodeGroup& group : timeline.node_groups) {
+            for (const GraphNode& node : group.nodes) {
+                if (node.id == *selection.node) {
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            selection.node.reset();
+        }
+    }
 }
 
 void emit_preview_changed(NleSessionImpl& session, const std::vector<UUID128>& affected) {
@@ -1323,6 +2228,7 @@ base::Result<CommandResult> EditService::submit(const EditCommand& command) {
         result.affected = std::move(affected);
         return result;
     }
+    const Timeline before_timeline = session_->formal_timeline();
     session_->edit_session.begin_transaction(label);
     for (PrimitiveEditCommand& primitive : primitives) {
         const base::Status applied = session_->edit_session.apply(primitive, label);
@@ -1338,6 +2244,7 @@ base::Result<CommandResult> EditService::submit(const EditCommand& command) {
     session_->publish_formal_snapshot();
     session_->mark_changed();
     prune_selection(session_->selection_, session_->formal_timeline());
+    record_commit(*session_, before_timeline, label);
     const TimelineVersion version = session_->edit_session.version();
     emit_timeline_changed(*session_, version, affected, label);
     CommandResult result;
@@ -1357,6 +2264,7 @@ base::Status EditService::begin_transaction(const std::string& label) {
         session_->transaction_affected_.clear();
         session_->transaction_base_version_ = session_->edit_session.version();
         session_->transaction_project_changed_ = false;
+        session_->transaction_before_ = session_->formal_timeline();
     }
     session_->edit_session.begin_transaction(label.empty() ? "Edit" : label);
     return base::Status::success();
@@ -1385,6 +2293,7 @@ base::Result<CommandResult> EditService::commit_transaction() {
         session_->mark_changed();
         prune_selection(session_->selection_, session_->formal_timeline());
         result.affected = session_->transaction_affected_;
+        record_commit(*session_, session_->transaction_before_, "Edit");
         emit_timeline_changed(*session_, result.version, result.affected, "Edit");
         if (session_->transaction_project_changed_) {
             emit_project_changed(*session_, "project settings changed");
@@ -1501,6 +2410,7 @@ base::Result<CommandResult> EditService::commit_preview() {
     }
     const std::string label = session_->preview_label_.empty() ? "Preview Edit"
                                                                 : session_->preview_label_;
+    const Timeline before_preview = session_->formal_timeline();
     session_->edit_session.begin_transaction(label);
     for (const PrimitiveEditCommand& primitive : session_->preview_commands_) {
         const base::Status applied = session_->edit_session.apply(primitive, label);
@@ -1524,6 +2434,7 @@ base::Result<CommandResult> EditService::commit_preview() {
     prune_selection(session_->selection_, session_->formal_timeline());
     const TimelineVersion version = session_->edit_session.version();
     if (version != before) {
+        record_commit(*session_, before_preview, label);
         emit_timeline_changed(*session_, version, affected, label);
     }
     refresh_preview_frame(*session_);
@@ -1565,6 +2476,7 @@ base::Status EditService::undo() {
         return invalid("cannot undo while preview transaction is active");
     }
     const ProjectSettings before = session_->settings;
+    const Timeline before_timeline = session_->formal_timeline();
     const base::Status status = session_->edit_session.undo();
     if (!status.ok()) {
         return status;
@@ -1576,6 +2488,7 @@ base::Status EditService::undo() {
     session_->publish_formal_snapshot();
     session_->mark_changed();
     prune_selection(session_->selection_, session_->formal_timeline());
+    record_commit(*session_, before_timeline, "Undo");
     emit_timeline_changed(*session_, session_->edit_session.version(), {},
                           "Undo");
     refresh_preview_frame(*session_);
@@ -1590,6 +2503,7 @@ base::Status EditService::redo() {
         return invalid("cannot redo while preview transaction is active");
     }
     const ProjectSettings before = session_->settings;
+    const Timeline before_timeline = session_->formal_timeline();
     const base::Status status = session_->edit_session.redo();
     if (!status.ok()) {
         return status;
@@ -1601,6 +2515,7 @@ base::Status EditService::redo() {
     session_->publish_formal_snapshot();
     session_->mark_changed();
     prune_selection(session_->selection_, session_->formal_timeline());
+    record_commit(*session_, before_timeline, "Redo");
     emit_timeline_changed(*session_, session_->edit_session.version(), {},
                           "Redo");
     refresh_preview_frame(*session_);
@@ -1680,6 +2595,37 @@ base::Status EditService::set_selection(TimelineSelection selection) {
             return not_found("selected transition not found");
         }
     }
+    if (selection.folder.has_value() && timeline.find_folder(*selection.folder) == nullptr) {
+        return not_found("selected folder not found");
+    }
+    if (selection.modifier.has_value()) {
+        bool found = false;
+        for (const Track& track : timeline.tracks) {
+            for (const Clip& clip : track.clips) {
+                for (const Effect& effect : clip.effects) {
+                    if (effect.id == *selection.modifier) {
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            return not_found("selected modifier not found");
+        }
+    }
+    if (selection.node.has_value()) {
+        bool found = false;
+        for (const NodeGroup& group : timeline.node_groups) {
+            for (const GraphNode& node : group.nodes) {
+                if (node.id == *selection.node) {
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            return not_found("selected node not found");
+        }
+    }
     session_->selection_ = std::move(selection);
     Event event;
     event.kind = EventKind::SelectionChanged;
@@ -1692,6 +2638,64 @@ base::Status EditService::set_selection(TimelineSelection selection) {
     event.affected.insert(event.affected.end(), session_->selection_.transitions.begin(),
                           session_->selection_.transitions.end());
     session_->events->emit_event(std::move(event));
+    return base::Status::success();
+}
+
+
+std::vector<NodeCatalogEntry> EditService::node_catalog() const {
+    return build_node_catalog();
+}
+
+std::vector<FieldNodeDescriptor> EditService::field_catalog() const {
+    std::vector<FieldNodeDescriptor> result;
+    for (const NodeCatalogEntry& entry : build_node_catalog()) {
+        if (entry.category != "Field") {
+            continue;
+        }
+        FieldNodeDescriptor descriptor;
+        descriptor.type = entry.type;
+        descriptor.name = entry.label;
+        descriptor.domain = entry.type == "field.attribute"
+                                ? FieldDomain::Clip
+                                : entry.type == "field.math" ||
+                                          entry.type == "field.constant"
+                                      ? FieldDomain::Frame
+                                      : FieldDomain::Pixel;
+        descriptor.params = entry.params;
+        result.push_back(std::move(descriptor));
+    }
+    return result;
+}
+
+base::Result<std::map<std::string, std::string>> EditService::ui_state() const {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    return session_->formal_timeline().ui_state;
+}
+
+base::Status EditService::set_ui_state(std::map<std::string, std::string> state) {
+    if (session_ == nullptr) {
+        return invalid("service is not bound");
+    }
+    if (session_->preview_active_) {
+        return invalid("cannot change ui state during preview");
+    }
+    const Timeline before = session_->formal_timeline();
+    session_->edit_session.begin_transaction("UI State");
+    const base::Status applied =
+        session_->edit_session.apply(make_replace_ui_state(std::move(state)), "UI State");
+    if (!applied.ok()) {
+        session_->edit_session.rollback_transaction();
+        return applied;
+    }
+    const base::Status committed = session_->edit_session.commit_transaction();
+    if (!committed.ok()) {
+        return committed;
+    }
+    session_->publish_formal_snapshot();
+    session_->mark_changed();
+    record_commit(*session_, before, "UI State");
     return base::Status::success();
 }
 

@@ -35,8 +35,11 @@ using TimelineId = UUID128;
 using TrackId = UUID128;
 using ClipId = UUID128;
 using EffectId = UUID128;
+using ModifierId = UUID128;
 using NodeId = UUID128;
 using TransitionId = UUID128;
+using FolderId = UUID128;
+using NodeGroupId = UUID128;
 
 [[nodiscard]] UUID128 generate_uuid_v7();
 [[nodiscard]] UUID128 derive_uuid(const UUID128& owner, std::string_view role,

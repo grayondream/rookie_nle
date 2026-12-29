@@ -290,6 +290,15 @@ PrimitiveEditCommand make_remove_effect(ClipId clip_id, EffectId effect_id) {
     return command;
 }
 
+PrimitiveEditCommand make_set_effect_enabled(ClipId clip_id, EffectId effect_id, bool enabled) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::SetEffectEnabled;
+    command.parent = clip_id;
+    command.target = effect_id;
+    command.enabled = enabled;
+    return command;
+}
+
 PrimitiveEditCommand make_set_effect_param(ClipId clip_id, EffectId effect_id, std::string name,
                                   ParamValue value) {
     PrimitiveEditCommand command;
@@ -386,6 +395,27 @@ PrimitiveEditCommand make_set_project_audio_sample_rate(int sample_rate) {
     PrimitiveEditCommand command;
     command.kind = PrimitiveEditCommandKind::SetProjectAudioSampleRate;
     command.index = sample_rate;
+    return command;
+}
+
+PrimitiveEditCommand make_replace_folders(std::vector<Folder> folders) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::ReplaceFolders;
+    command.folders_snapshot = std::move(folders);
+    return command;
+}
+
+PrimitiveEditCommand make_replace_node_groups(std::vector<NodeGroup> groups) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::ReplaceNodeGroups;
+    command.node_groups_snapshot = std::move(groups);
+    return command;
+}
+
+PrimitiveEditCommand make_replace_ui_state(std::map<std::string, std::string> ui_state) {
+    PrimitiveEditCommand command;
+    command.kind = PrimitiveEditCommandKind::ReplaceUiState;
+    command.ui_state = std::move(ui_state);
     return command;
 }
 
@@ -1013,6 +1043,48 @@ base::Result<PrimitiveEditCommand> EditSession::execute_primitive(
                 command.parent, command.target, command.param_name, existing->second.keys);
             effect_it->params.tracks.erase(existing);
             return inverse;
+        }
+        case PrimitiveEditCommandKind::SetEffectEnabled: {
+            Clip* clip = timeline.find_clip(command.parent);
+            if (clip == nullptr) {
+                return not_found("clip not found");
+            }
+            auto iterator = std::find_if(clip->effects.begin(), clip->effects.end(),
+                                         [&command](const Effect& effect) {
+                                             return effect.id == command.target;
+                                         });
+            if (iterator == clip->effects.end()) {
+                return not_found("effect not found");
+            }
+            PrimitiveEditCommand inverse =
+                make_set_effect_enabled(command.parent, command.target, iterator->enabled);
+            iterator->enabled = command.enabled;
+            return inverse;
+        }
+        case PrimitiveEditCommandKind::ReplaceFolders: {
+            std::vector<Folder> previous = std::move(timeline.folders);
+            timeline.folders = command.folders_snapshot;
+            base::Status status = timeline.validate();
+            if (!status.ok()) {
+                timeline.folders = std::move(previous);
+                return status;
+            }
+            return make_replace_folders(std::move(previous));
+        }
+        case PrimitiveEditCommandKind::ReplaceNodeGroups: {
+            std::vector<NodeGroup> previous = std::move(timeline.node_groups);
+            timeline.node_groups = command.node_groups_snapshot;
+            base::Status status = timeline.validate();
+            if (!status.ok()) {
+                timeline.node_groups = std::move(previous);
+                return status;
+            }
+            return make_replace_node_groups(std::move(previous));
+        }
+        case PrimitiveEditCommandKind::ReplaceUiState: {
+            std::map<std::string, std::string> previous = std::move(timeline.ui_state);
+            timeline.ui_state = command.ui_state;
+            return make_replace_ui_state(std::move(previous));
         }
         case PrimitiveEditCommandKind::AddTransition: {
             Clip* clip = timeline.find_clip(command.parent);

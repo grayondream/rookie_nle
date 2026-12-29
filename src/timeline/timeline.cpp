@@ -56,6 +56,51 @@ bool effect_type_allowed(TrackKind kind, EffectType type) {
 
 }  // namespace
 
+Folder* Timeline::find_folder(const FolderId& id) {
+    for (Folder& folder : folders) {
+        if (folder.id == id) {
+            return &folder;
+        }
+    }
+    return nullptr;
+}
+
+const Folder* Timeline::find_folder(const FolderId& id) const {
+    for (const Folder& folder : folders) {
+        if (folder.id == id) {
+            return &folder;
+        }
+    }
+    return nullptr;
+}
+
+NodeGroup* Timeline::find_node_group(const NodeGroupId& id) {
+    for (NodeGroup& group : node_groups) {
+        if (group.id == id) {
+            return &group;
+        }
+    }
+    return nullptr;
+}
+
+const NodeGroup* Timeline::find_node_group(const NodeGroupId& id) const {
+    for (const NodeGroup& group : node_groups) {
+        if (group.id == id) {
+            return &group;
+        }
+    }
+    return nullptr;
+}
+
+const Folder* Timeline::folder_of_track(const TrackId& id) const {
+    for (const Folder& folder : folders) {
+        if (std::find(folder.tracks.begin(), folder.tracks.end(), id) != folder.tracks.end()) {
+            return &folder;
+        }
+    }
+    return nullptr;
+}
+
 Track* Timeline::find_track(const TrackId& id) {
     for (Track& track : tracks) {
         if (track.id == id) {
@@ -299,6 +344,158 @@ base::Status Timeline::validate() const {
                     }
                 }
                 break;
+        }
+    }
+    for (std::size_t index = 0; index < folders.size(); ++index) {
+        const Folder& folder = folders[index];
+        if (folder.id.is_nil()) {
+            return invalid("folder id is nil");
+        }
+        for (std::size_t other = index + 1; other < folders.size(); ++other) {
+            if (folders[other].id == folder.id) {
+                return invalid("duplicate folder id");
+            }
+        }
+        if (folder.parent_id.has_value()) {
+            if (*folder.parent_id == folder.id) {
+                return invalid("folder cannot be its own parent");
+            }
+            if (find_folder(*folder.parent_id) == nullptr) {
+                return invalid("folder parent does not exist");
+            }
+        }
+        const Folder* current = &folder;
+        std::size_t steps = 0;
+        while (current->parent_id.has_value()) {
+            ++steps;
+            if (steps > folders.size()) {
+                return invalid("folder parent cycle detected");
+            }
+            current = find_folder(*current->parent_id);
+            if (current == nullptr) {
+                return invalid("folder parent does not exist");
+            }
+        }
+        for (const FolderId& child_id : folder.children) {
+            const Folder* child = find_folder(child_id);
+            if (child == nullptr) {
+                return invalid("folder child does not exist");
+            }
+            if (!child->parent_id.has_value() || *child->parent_id != folder.id) {
+                return invalid("folder child parent mismatch");
+            }
+        }
+        for (const TrackId& track_id : folder.tracks) {
+            if (find_track(track_id) == nullptr) {
+                return invalid("folder track does not exist");
+            }
+            int owners = 0;
+            for (const Folder& candidate : folders) {
+                if (std::find(candidate.tracks.begin(), candidate.tracks.end(), track_id) !=
+                    candidate.tracks.end()) {
+                    ++owners;
+                }
+            }
+            if (owners > 1) {
+                return invalid("track belongs to multiple folders");
+            }
+        }
+    }
+    for (std::size_t index = 0; index < node_groups.size(); ++index) {
+        const NodeGroup& group = node_groups[index];
+        if (group.id.is_nil()) {
+            return invalid("node group id is nil");
+        }
+        for (std::size_t other = index + 1; other < node_groups.size(); ++other) {
+            if (node_groups[other].id == group.id) {
+                return invalid("duplicate node group id");
+            }
+        }
+        bool has_input = false;
+        bool has_output = false;
+        for (std::size_t node_index = 0; node_index < group.nodes.size(); ++node_index) {
+            const GraphNode& node = group.nodes[node_index];
+            if (node.id.is_nil()) {
+                return invalid("node id is nil");
+            }
+            for (std::size_t node_other = node_index + 1; node_other < group.nodes.size();
+                 ++node_other) {
+                if (group.nodes[node_other].id == node.id) {
+                    return invalid("duplicate node id in node group");
+                }
+            }
+            if (node.type == "group_input") {
+                has_input = true;
+            } else if (node.type == "group_output") {
+                has_output = true;
+            }
+        }
+        if (!group.nodes.empty() && (!has_input || !has_output)) {
+            return invalid("node group requires group_input and group_output nodes");
+        }
+        for (const GraphLink& link : group.links) {
+            const GraphNode* from = nullptr;
+            const GraphNode* to = nullptr;
+            for (const GraphNode& node : group.nodes) {
+                if (node.id == link.from_node) {
+                    from = &node;
+                }
+                if (node.id == link.to_node) {
+                    to = &node;
+                }
+            }
+            if (from == nullptr || to == nullptr) {
+                return invalid("node link endpoint does not exist");
+            }
+            if (link.from_socket < 0 ||
+                link.from_socket >= static_cast<int>(from->outputs.size()) ||
+                link.to_socket < 0 || link.to_socket >= static_cast<int>(to->inputs.size())) {
+                return invalid("node link socket index is out of range");
+            }
+            const GraphSocket& output_socket = from->outputs[static_cast<std::size_t>(link.from_socket)];
+            const GraphSocket& input_socket = to->inputs[static_cast<std::size_t>(link.to_socket)];
+            if (output_socket.type != input_socket.type) {
+                return invalid("node link socket type mismatch");
+            }
+            if (input_socket.is_field && output_socket.type != SocketType::Field) {
+                return invalid("field input requires field output");
+            }
+        }
+        std::vector<NodeId> visiting;
+        const auto has_cycle = [&](const auto& self, const NodeId& node_id,
+                                   std::vector<NodeId>& stack) -> bool {
+            if (std::find(stack.begin(), stack.end(), node_id) != stack.end()) {
+                return true;
+            }
+            stack.push_back(node_id);
+            for (const GraphLink& link : group.links) {
+                if (link.from_node == node_id && self(self, link.to_node, stack)) {
+                    return true;
+                }
+            }
+            stack.pop_back();
+            return false;
+        };
+        for (const GraphNode& node : group.nodes) {
+            if (has_cycle(has_cycle, node.id, visiting)) {
+                return invalid("node group contains a cycle");
+            }
+        }
+        for (const GraphNode& node : group.nodes) {
+            for (const GraphParam& param : node.params) {
+                if (param.mode != "constant" && param.mode != "field") {
+                    return invalid("node parameter mode is invalid");
+                }
+                if (param.mode == "field") {
+                    if (!param.field_node.has_value() ||
+                        std::find_if(group.nodes.begin(), group.nodes.end(),
+                                     [&param](const GraphNode& candidate) {
+                                         return candidate.id == *param.field_node;
+                                     }) == group.nodes.end()) {
+                        return invalid("field parameter links to missing node");
+                    }
+                }
+            }
         }
     }
     return base::Status::success();

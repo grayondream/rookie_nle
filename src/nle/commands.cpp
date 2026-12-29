@@ -78,6 +78,40 @@ std::string command_label(const EditCommand& command) {
                 return "Remove Transition";
             } else if constexpr (std::is_same_v<T, SetTransitionParamCommand>) {
                 return "Set Transition Parameter";
+            } else if constexpr (std::is_same_v<T, CreateFolderCommand>) {
+                return "Create Folder";
+            } else if constexpr (std::is_same_v<T, RenameFolderCommand>) {
+                return "Rename Folder";
+            } else if constexpr (std::is_same_v<T, RemoveFolderCommand>) {
+                return "Remove Folder";
+            } else if constexpr (std::is_same_v<T, MoveFolderCommand>) {
+                return "Move Folder";
+            } else if constexpr (std::is_same_v<T, SetFolderExpandedCommand>) {
+                return "Set Folder Expanded";
+            } else if constexpr (std::is_same_v<T, MoveTrackToFolderCommand>) {
+                return "Move Track To Folder";
+            } else if constexpr (std::is_same_v<T, SetModifierEnabledCommand>) {
+                return "Toggle Modifier";
+            } else if constexpr (std::is_same_v<T, CopyModifierCommand>) {
+                return "Copy Modifier";
+            } else if constexpr (std::is_same_v<T, CreateNodeGroupCommand>) {
+                return "Create Node Group";
+            } else if constexpr (std::is_same_v<T, AddNodeCommand>) {
+                return "Add Node";
+            } else if constexpr (std::is_same_v<T, RemoveNodeCommand>) {
+                return "Remove Node";
+            } else if constexpr (std::is_same_v<T, MoveNodeCommand>) {
+                return "Move Node";
+            } else if constexpr (std::is_same_v<T, ConnectSocketsCommand>) {
+                return "Connect Sockets";
+            } else if constexpr (std::is_same_v<T, DisconnectSocketsCommand>) {
+                return "Disconnect Sockets";
+            } else if constexpr (std::is_same_v<T, SetNodeParamCommand>) {
+                return "Set Node Parameter";
+            } else if constexpr (std::is_same_v<T, SetNodeFieldLinkCommand>) {
+                return "Set Node Field Link";
+            } else if constexpr (std::is_same_v<T, ClearNodeFieldLinkCommand>) {
+                return "Clear Node Field Link";
             } else {
                 return "Project Settings";
             }

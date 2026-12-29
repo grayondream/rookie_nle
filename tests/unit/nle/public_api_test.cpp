@@ -1586,9 +1586,9 @@ TEST(PublicApiTest, AddsHierarchicalTracksAndTrackEffects) {
     add_invert.type = EffectType::Invert;
     auto invert_result = session->edit().submit(add_invert);
     ASSERT_TRUE(invert_result.ok()) << invert_result.status().message();
-    ASSERT_EQ(invert_result.value().affected.size(), 2U);
+    ASSERT_EQ(invert_result.value().affected.size(), 3U);
     const EffectId invert_effect = invert_result.value().affected[0];
-    EXPECT_EQ(invert_result.value().affected[1], grade);
+    EXPECT_EQ(invert_result.value().affected[2], grade);
 
     auto set_param = session->edit().submit(
         SetTrackEffectParamCommand{grade, invert_effect, "amount", 0.5F});
@@ -1864,7 +1864,7 @@ TEST(PublicApiTest, TimelineServiceHierarchySnapshotReflectsTreeAndLinks) {
     add_invert.active_range = FrameRange{2, 3};
     auto invert_result = session->edit().submit(add_invert);
     ASSERT_TRUE(invert_result.ok()) << invert_result.status().message();
-    ASSERT_EQ(invert_result.value().affected.size(), 2U);
+    ASSERT_EQ(invert_result.value().affected.size(), 3U);
     const EffectId invert_effect = invert_result.value().affected[0];
 
     auto snapshot = session->timeline().snapshot();

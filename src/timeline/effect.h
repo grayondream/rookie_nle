@@ -51,6 +51,8 @@ struct Effect {
     EffectType type{EffectType::Custom};
     ParamSet params{};
     FrameRange active_range{0, 0};
+    bool enabled{true};
+    std::string node_group_id{};
 
     [[nodiscard]] bool active_at(FrameNumber timeline_frame, const FrameRange& clip_range) const {
         if (active_range.empty()) {

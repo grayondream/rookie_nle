@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <string_view>
 #include <memory>
 #include <vector>
 
@@ -45,6 +47,11 @@ public:
     base::Result<ProjectSnapshot> snapshot() const;
     base::Result<ProjectSettings> settings() const;
     base::Result<CommandResult> set_settings(ProjectSettings settings);
+    base::Result<std::vector<CommitSnapshot>> commits() const;
+    base::Result<std::vector<BranchSnapshot>> branches() const;
+    base::Result<CommitSnapshot> preview_commit(std::string_view hash) const;
+    base::Result<std::vector<DiffEntry>> compare_commits(std::string_view from_hash,
+                                                         std::string_view to_hash) const;
 
 private:
     friend class NleSession;
@@ -61,6 +68,8 @@ public:
     base::Status import_media(const std::vector<std::filesystem::path>& paths);
     base::Result<std::vector<MediaAsset>> assets() const;
     base::Result<MediaAsset> asset(MediaId id) const;
+    base::Result<std::vector<MediaAsset>> search_assets(const MediaSearchQuery& query) const;
+    base::Result<MediaSemanticIndexSnapshot> index_media(MediaId id);
     base::Status remove_media(MediaId id);
     base::Status relink_media(MediaId id, const std::filesystem::path& new_path);
     base::Status refresh_media(MediaId id);
@@ -85,6 +94,9 @@ public:
     base::Result<FrameComposition> query_frame(FrameNumber frame) const;
     base::Result<PipelineSnapshot> pipeline(FrameNumber frame) const;
     base::Result<std::vector<FrameNumber>> snap_points(FrameRange range) const;
+    base::Result<NodeGroupSnapshot> node_group(NodeGroupId id) const;
+    base::Result<std::vector<NodeGroupSnapshot>> node_groups() const;
+    base::Result<std::vector<MediaAttributeDescriptor>> attributes() const;
 
 private:
     friend class NleSession;
@@ -116,8 +128,12 @@ public:
 
     std::vector<EffectDescriptor> effect_catalog() const;
     std::vector<TransitionDescriptor> transition_catalog() const;
+    std::vector<NodeCatalogEntry> node_catalog() const;
+    std::vector<FieldNodeDescriptor> field_catalog() const;
     base::Result<TimelineSelection> selection() const;
     base::Status set_selection(TimelineSelection selection);
+    base::Result<std::map<std::string, std::string>> ui_state() const;
+    base::Status set_ui_state(std::map<std::string, std::string> state);
 
 private:
     friend class NleSession;

@@ -204,6 +204,30 @@ std::vector<std::uint8_t> encode_media_asset(const StoredMediaAsset& asset) {
     append_i64(bytes, asset.sample_rate);
     append_u64(bytes, asset.offline ? 1U : 0U);
     append_u64(bytes, static_cast<std::uint64_t>(asset.proxy_mode));
+    append_string(bytes, asset.thumbnail_path);
+    append_u64(bytes, asset.ai_generated ? 1U : 0U);
+    append_u64(bytes, static_cast<std::uint64_t>(asset.tags.size()));
+    for (const MediaTagSnapshot& tag : asset.tags) {
+        append_string(bytes, tag.key);
+        append_string(bytes, tag.label);
+        append_i64(bytes, static_cast<std::int64_t>(tag.confidence * 10000.0F));
+    }
+    append_u64(bytes, static_cast<std::uint64_t>(asset.segments.size()));
+    for (const SemanticSegmentSnapshot& segment : asset.segments) {
+        append_string(bytes, segment.id);
+        append_i64(bytes, segment.range.start);
+        append_i64(bytes, segment.range.duration);
+        append_string(bytes, segment.label);
+        append_i64(bytes, static_cast<std::int64_t>(segment.confidence * 10000.0F));
+        append_u64(bytes, static_cast<std::uint64_t>(segment.keywords.size()));
+        for (const std::string& keyword : segment.keywords) {
+            append_string(bytes, keyword);
+        }
+    }
+    append_i64(bytes, asset.semantic_index.indexed_segments);
+    append_u64(bytes, asset.semantic_index.local ? 1U : 0U);
+    append_u64(bytes, asset.semantic_index.cloud ? 1U : 0U);
+    append_string(bytes, asset.semantic_index.status);
     return bytes;
 }
 
@@ -262,6 +286,69 @@ bool decode_media_asset(std::span<const std::uint8_t> bytes, StoredMediaAsset& a
         return false;
     }
     asset.proxy_mode = static_cast<ProxyMode>(u64);
+    if (offset == bytes.size()) {
+        return true;
+    }
+    if (!read_string(bytes, offset, asset.thumbnail_path) ||
+        !read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.ai_generated = u64 != 0;
+    std::uint64_t count = 0;
+    if (!read_u64(bytes, offset, count) || count > 100000) {
+        return false;
+    }
+    for (std::uint64_t index = 0; index < count; ++index) {
+        MediaTagSnapshot tag;
+        if (!read_string(bytes, offset, tag.key) ||
+            !read_string(bytes, offset, tag.label) || !read_i64(bytes, offset, i64)) {
+            return false;
+        }
+        tag.confidence = static_cast<float>(i64) / 10000.0F;
+        asset.tags.push_back(std::move(tag));
+    }
+    if (!read_u64(bytes, offset, count) || count > 100000) {
+        return false;
+    }
+    for (std::uint64_t index = 0; index < count; ++index) {
+        SemanticSegmentSnapshot segment;
+        if (!read_string(bytes, offset, segment.id) ||
+            !read_i64(bytes, offset, segment.range.start) ||
+            !read_i64(bytes, offset, segment.range.duration) ||
+            !read_string(bytes, offset, segment.label) ||
+            !read_i64(bytes, offset, i64)) {
+            return false;
+        }
+        segment.confidence = static_cast<float>(i64) / 10000.0F;
+        std::uint64_t keyword_count = 0;
+        if (!read_u64(bytes, offset, keyword_count) || keyword_count > 100000) {
+            return false;
+        }
+        for (std::uint64_t keyword_index = 0; keyword_index < keyword_count;
+             ++keyword_index) {
+            std::string keyword;
+            if (!read_string(bytes, offset, keyword)) {
+                return false;
+            }
+            segment.keywords.push_back(std::move(keyword));
+        }
+        asset.segments.push_back(std::move(segment));
+    }
+    if (!read_i64(bytes, offset, i64)) {
+        return false;
+    }
+    asset.semantic_index.indexed_segments = static_cast<int>(i64);
+    if (!read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.semantic_index.local = u64 != 0;
+    if (!read_u64(bytes, offset, u64)) {
+        return false;
+    }
+    asset.semantic_index.cloud = u64 != 0;
+    if (!read_string(bytes, offset, asset.semantic_index.status)) {
+        return false;
+    }
     return offset == bytes.size();
 }
 

@@ -11,6 +11,7 @@
 
 #include "error/result.h"
 #include "media/keyframe_index.h"
+#include "nle/types.h"
 #include "persist/timeline_store.h"
 
 struct sqlite3;
@@ -47,6 +48,11 @@ struct StoredMediaAsset {
     int sample_rate{0};
     bool offline{false};
     ProxyMode proxy_mode{ProxyMode::Original};
+    std::vector<MediaTagSnapshot> tags{};
+    bool ai_generated{false};
+    std::vector<SemanticSegmentSnapshot> segments{};
+    MediaSemanticIndexSnapshot semantic_index{};
+    std::string thumbnail_path{};
 
     bool operator==(const StoredMediaAsset&) const noexcept = default;
 };

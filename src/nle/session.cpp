@@ -271,6 +271,11 @@ std::vector<MediaAsset> NleSessionImpl::public_media_assets() const {
         item.sample_rate = asset.sample_rate;
         item.offline = asset.offline || asset.media.offline;
         item.proxy_mode = asset.proxy_mode;
+        item.tags = asset.tags;
+        item.ai_generated = asset.ai_generated;
+        item.segments = asset.segments;
+        item.semantic_index = asset.semantic_index;
+        item.thumbnail_path = asset.thumbnail_path;
         assets.push_back(std::move(item));
     }
     return assets;
@@ -299,6 +304,11 @@ std::optional<MediaAsset> NleSessionImpl::public_media_asset(MediaId id) const {
     item.sample_rate = stored->sample_rate;
     item.offline = stored->offline || stored->media.offline;
     item.proxy_mode = stored->proxy_mode;
+    item.tags = stored->tags;
+    item.ai_generated = stored->ai_generated;
+    item.segments = stored->segments;
+    item.semantic_index = stored->semantic_index;
+    item.thumbnail_path = stored->thumbnail_path;
     return item;
 }
 
@@ -534,6 +544,20 @@ base::Status NleSessionImpl::initialize(SessionOptions session_options) {
         const std::lock_guard<std::mutex> lock(state_mutex);
         project_path = project_file;
         store = loaded_store;
+    }
+    if (commit_history_.empty()) {
+        const UUID128 initial_id = generate_uuid_v7();
+        std::string full = initial_id.to_string();
+        full.erase(std::remove(full.begin(), full.end(), '-'), full.end());
+        CommitRecord initial;
+        initial.full_hash = full;
+        initial.hash = "0000001";
+        initial.message = "初始版本";
+        initial.time = "2026-01-01T00:00:00Z";
+        initial.branch = current_branch_;
+        initial.snapshot = edit_session.timeline();
+        initial.changes.push_back(ChangeChip{"0 轨道", "track"});
+        commit_history_.push_back(std::move(initial));
     }
     // Do not attach the SQLite store to EditSession: persistence is executed by operations.
     GraphBuilderOptions builder_options;

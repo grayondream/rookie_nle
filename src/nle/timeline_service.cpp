@@ -83,6 +83,8 @@ EffectSnapshot make_effect_snapshot(const Effect& effect, FrameRange fallback) {
     effect_snapshot.active_range =
         effect.active_range.empty() ? fallback : effect.active_range;
     effect_snapshot.params = snapshot_params(effect.params);
+    effect_snapshot.enabled = effect.enabled;
+    effect_snapshot.node_group_id = effect.node_group_id;
     return effect_snapshot;
 }
 
@@ -158,9 +160,40 @@ TrackSnapshot build_track_snapshot(
         clip_snapshot.source_range = clip.source_range;
         clip_snapshot.speed = clip.speed;
         clip_snapshot.flags = clip.flags;
+        clip_snapshot.variant = clip.variant;
+        clip_snapshot.color_rgb = clip.color_rgb;
+        clip_snapshot.is_composite = clip.is_nested();
         for (const Effect& effect : clip.effects) {
-            clip_snapshot.effects.push_back(
-                make_effect_snapshot(effect, clip.timeline_range));
+            const EffectSnapshot effect_snapshot =
+                make_effect_snapshot(effect, clip.timeline_range);
+            clip_snapshot.effects.push_back(effect_snapshot);
+            ModifierSnapshot modifier;
+            modifier.id = effect.id;
+            modifier.clip_id = clip.id;
+            modifier.name = effect_name(effect.type);
+            modifier.node_group_id = effect.node_group_id;
+            modifier.type = effect.type == EffectType::ModelSegmentation || effect.type == EffectType::ModelGeneric ? "algorithm" : "effect";
+            modifier.enabled = effect.enabled;
+            modifier.active_range = effect_snapshot.active_range;
+            modifier.params = effect_snapshot.params;
+            modifier.cache_state = ModifierCacheState::Cached;
+            for (const NodeGroup& group : timeline.node_groups) {
+                if (group.id.to_string() != effect.node_group_id) {
+                    continue;
+                }
+                for (const GraphNode& node : group.nodes) {
+                    if (!node.error.empty()) {
+                        modifier.cache_state = ModifierCacheState::Error;
+                    } else if (node.cache_state == "computing" &&
+                               modifier.cache_state != ModifierCacheState::Error) {
+                        modifier.cache_state = ModifierCacheState::Computing;
+                    } else if (node.cache_state == "invalid" &&
+                               modifier.cache_state == ModifierCacheState::Cached) {
+                        modifier.cache_state = ModifierCacheState::Invalid;
+                    }
+                }
+            }
+            clip_snapshot.modifiers.push_back(std::move(modifier));
         }
         for (const Transition& transition : clip.transitions) {
             TransitionSnapshot transition_snapshot;
@@ -184,6 +217,27 @@ TrackSnapshot build_track_snapshot(
     return track_snapshot;
 }
 
+FolderSnapshot build_folder_snapshot(
+    const Timeline& timeline, const Folder& folder,
+    const std::vector<std::string>& ui_state) {
+    (void)ui_state;
+    FolderSnapshot snapshot;
+    snapshot.id = folder.id;
+    snapshot.name = folder.name;
+    snapshot.icon = folder.icon;
+    snapshot.expanded = folder.expanded;
+    for (const auto& [key, value] : folder.props) {
+        snapshot.props[key] = value;
+    }
+    snapshot.track_ids = folder.tracks;
+    for (const FolderId& child_id : folder.children) {
+        if (const Folder* child = timeline.find_folder(child_id)) {
+            snapshot.children.push_back(build_folder_snapshot(timeline, *child, ui_state));
+        }
+    }
+    return snapshot;
+}
+
 TimelineSnapshot build_snapshot(const NleSessionImpl& session, const Timeline& timeline,
                                 TimelineVersion version) {
     std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash> assets;
@@ -196,6 +250,14 @@ TimelineSnapshot build_snapshot(const NleSessionImpl& session, const Timeline& t
     snapshot.frame_rate = timeline.project_frame_rate;
     snapshot.duration = timeline.duration();
     int next_index = 0;
+    std::vector<std::string> empty_ui_state;
+    for (const Folder& folder : timeline.folders) {
+        if (folder.parent_id.has_value() && timeline.find_folder(*folder.parent_id) != nullptr) {
+            continue;
+        }
+        snapshot.folders.push_back(build_folder_snapshot(timeline, folder, empty_ui_state));
+    }
+    snapshot.ui_state = timeline.ui_state;
     for (const Track* root : sorted_root_tracks(timeline)) {
         build_track_snapshot(timeline, session, assets, *root, next_index,
                              snapshot.tracks);
@@ -434,6 +496,46 @@ void flatten_hierarchy_rows(const std::vector<TimelineHierarchyNode>& nodes,
     }
 }
 
+TimelineHierarchyNode build_folder_hierarchy_node(
+    const Timeline& timeline, const NleSessionImpl& session,
+    const std::unordered_map<MediaId, StoredMediaAsset, UUID128Hash>& assets,
+    const Folder& folder, int depth, const HierarchyQuery& query,
+    std::unordered_set<TrackId, UUID128Hash>& grouped_tracks) {
+    TimelineHierarchyNode node;
+    node.id = folder.id;
+    node.kind = "folder";
+    node.name = folder.name;
+    node.parent_id = folder.parent_id.value_or(UUID128{});
+    node.depth = depth;
+    for (const FolderId& child_id : folder.children) {
+        if (const Folder* child = timeline.find_folder(child_id)) {
+            node.children.push_back(build_folder_hierarchy_node(
+                timeline, session, assets, *child, depth + 1, query, grouped_tracks));
+        }
+    }
+    for (const TrackId& track_id : folder.tracks) {
+        const Track* track = timeline.find_track(track_id);
+        if (track == nullptr) {
+            continue;
+        }
+        if (track->parent_id.has_value() &&
+            timeline.find_track(*track->parent_id) != nullptr) {
+            continue;
+        }
+        if (!track->enabled && !query.include_hidden) {
+            continue;
+        }
+        TimelineHierarchyNode track_node = build_track_hierarchy_node(
+            timeline, session, assets, *track, depth + 1, query);
+        track_node.parent_id = folder.id;
+        node.children.push_back(std::move(track_node));
+        grouped_tracks.insert(track->id);
+    }
+    node.has_children = !node.children.empty();
+    node.expandable = node.has_children;
+    return node;
+}
+
 TimelineHierarchySnapshot build_hierarchy(const NleSessionImpl& session,
                                           const Timeline& timeline,
                                           const HierarchyQuery& query,
@@ -448,8 +550,19 @@ TimelineHierarchySnapshot build_hierarchy(const NleSessionImpl& session,
     snapshot.preview = preview;
     snapshot.frame_rate = timeline.project_frame_rate;
     snapshot.duration = timeline.duration();
+    std::unordered_set<TrackId, UUID128Hash> grouped_tracks;
+    for (const Folder& folder : timeline.folders) {
+        if (folder.parent_id.has_value() && timeline.find_folder(*folder.parent_id) != nullptr) {
+            continue;
+        }
+        snapshot.roots.push_back(build_folder_hierarchy_node(
+            timeline, session, assets, folder, 0, query, grouped_tracks));
+    }
     for (const Track* root : sorted_root_tracks(timeline)) {
         if (!root->enabled && !query.include_hidden) {
+            continue;
+        }
+        if (grouped_tracks.contains(root->id)) {
             continue;
         }
         snapshot.roots.push_back(build_track_hierarchy_node(
@@ -1186,6 +1299,131 @@ base::Result<std::vector<FrameNumber>> TimelineService::snap_points(FrameRange r
         }
     }
     return std::vector<FrameNumber>(points.begin(), points.end());
+}
+
+namespace {
+
+NodeGroupSnapshot make_node_group_snapshot(const NodeGroup& group) {
+    NodeGroupSnapshot snapshot;
+    snapshot.id = group.id;
+    snapshot.name = group.name;
+    snapshot.asset_id = group.asset_id;
+    for (const GraphNode& node : group.nodes) {
+        NodeGroupNodeSnapshot node_snapshot;
+        node_snapshot.id = node.id;
+        node_snapshot.type = node.type;
+        node_snapshot.name = node.name;
+        node_snapshot.x = node.x;
+        node_snapshot.y = node.y;
+        node_snapshot.cache_state = node.cache_state;
+        node_snapshot.error = node.error;
+        node_snapshot.is_frame = node.is_frame;
+        node_snapshot.is_reroute = node.is_reroute;
+        node_snapshot.is_switch = node.is_switch;
+        node_snapshot.is_compare = node.is_compare;
+        node_snapshot.is_boolean = node.is_boolean;
+        for (std::size_t index = 0; index < node.inputs.size(); ++index) {
+            const GraphSocket& socket = node.inputs[index];
+            NodeSocketSnapshot socket_snapshot;
+            socket_snapshot.index = static_cast<int>(index);
+            socket_snapshot.name = socket.name;
+            socket_snapshot.type = socket.type;
+            socket_snapshot.is_field = socket.is_field;
+            for (const GraphLink& link : group.links) {
+                if (link.to_node == node.id &&
+                    link.to_socket == static_cast<int>(index)) {
+                    socket_snapshot.connected = true;
+                    socket_snapshot.connected_node = link.from_node.to_string();
+                    socket_snapshot.connected_socket = link.from_socket;
+                }
+            }
+            node_snapshot.inputs.push_back(std::move(socket_snapshot));
+        }
+        for (std::size_t index = 0; index < node.outputs.size(); ++index) {
+            const GraphSocket& socket = node.outputs[index];
+            NodeSocketSnapshot socket_snapshot;
+            socket_snapshot.index = static_cast<int>(index);
+            socket_snapshot.name = socket.name;
+            socket_snapshot.type = socket.type;
+            socket_snapshot.is_field = socket.is_field;
+            for (const GraphLink& link : group.links) {
+                if (link.from_node == node.id &&
+                    link.from_socket == static_cast<int>(index)) {
+                    socket_snapshot.connected = true;
+                    socket_snapshot.connected_node = link.to_node.to_string();
+                    socket_snapshot.connected_socket = link.to_socket;
+                }
+            }
+            node_snapshot.outputs.push_back(std::move(socket_snapshot));
+        }
+        for (const GraphParam& param : node.params) {
+            NodeParamSnapshot param_snapshot;
+            param_snapshot.id = param.id;
+            param_snapshot.label = param.label;
+            param_snapshot.mode = param.mode;
+            param_snapshot.value = param.value;
+            param_snapshot.field_node = param.field_node;
+            param_snapshot.field_socket = param.field_socket;
+            param_snapshot.domain = param.domain;
+            param_snapshot.accepts_field = param.accepts_field;
+            node_snapshot.params.push_back(std::move(param_snapshot));
+        }
+        snapshot.nodes.push_back(std::move(node_snapshot));
+    }
+    for (const GraphLink& link : group.links) {
+        NodeGroupEdgeSnapshot edge;
+        edge.from_node = link.from_node;
+        edge.from_socket = link.from_socket;
+        edge.to_node = link.to_node;
+        edge.to_socket = link.to_socket;
+        edge.type = link.type;
+        snapshot.links.push_back(edge);
+    }
+    return snapshot;
+}
+
+}  // namespace
+
+base::Result<NodeGroupSnapshot> TimelineService::node_group(NodeGroupId id) const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    const Timeline& timeline = *session_->displayed_timeline();
+    const NodeGroup* group = timeline.find_node_group(id);
+    if (group == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotFound, "node group not found");
+    }
+    return make_node_group_snapshot(*group);
+}
+
+base::Result<std::vector<NodeGroupSnapshot>> TimelineService::node_groups() const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    const Timeline& timeline = *session_->displayed_timeline();
+    std::vector<NodeGroupSnapshot> result;
+    result.reserve(timeline.node_groups.size());
+    for (const NodeGroup& group : timeline.node_groups) {
+        result.push_back(make_node_group_snapshot(group));
+    }
+    return result;
+}
+
+base::Result<std::vector<MediaAttributeDescriptor>> TimelineService::attributes() const {
+    if (session_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "service is not bound");
+    }
+    std::vector<MediaAttributeDescriptor> result;
+    result.push_back(MediaAttributeDescriptor{"name", "string", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"filename", "string", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"path", "string", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"duration", "float", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"width", "int", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"height", "int", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"fps", "float", FieldDomain::Clip});
+    result.push_back(MediaAttributeDescriptor{"track_name", "string", FieldDomain::Track});
+    result.push_back(MediaAttributeDescriptor{"semantic_label", "string", FieldDomain::Event});
+    return result;
 }
 
 }  // namespace rookie::nle
