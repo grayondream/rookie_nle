@@ -73,6 +73,9 @@ public:
     base::Status remove_media(MediaId id);
     base::Status relink_media(MediaId id, const std::filesystem::path& new_path);
     base::Status refresh_media(MediaId id);
+    // Decodes a small preview image for a media asset (first video frame, fitted to max_size).
+    base::Result<ThumbnailResult> thumbnail(MediaId id,
+                                            Resolution max_size = {320, 180}) const;
 
 private:
     friend class NleSession;
@@ -97,6 +100,11 @@ public:
     base::Result<NodeGroupSnapshot> node_group(NodeGroupId id) const;
     base::Result<std::vector<NodeGroupSnapshot>> node_groups() const;
     base::Result<std::vector<MediaAttributeDescriptor>> attributes() const;
+    // Decodes the requested timeline frames of a media-backed clip for timeline thumbnail strips.
+    base::Result<std::vector<ClipThumbnail>> clip_thumbnails(
+        const ClipThumbnailRequest& request) const;
+    // Returns per-bucket min/max audio peaks for a media-backed clip.
+    base::Result<AudioWaveformSnapshot> audio_waveform(const AudioWaveformQuery& query) const;
 
 private:
     friend class NleSession;

@@ -510,6 +510,51 @@ struct MediaAsset {
     std::string thumbnail_path{};
 };
 
+struct ThumbnailResult {
+    FrameNumber frame{0};
+    Resolution resolution{};
+    std::vector<std::uint8_t> rgba8{};
+
+    [[nodiscard]] bool valid() const noexcept {
+        return resolution.valid() &&
+               rgba8.size() >=
+                   static_cast<std::size_t>(resolution.width) * resolution.height * 4U;
+    }
+};
+
+struct ClipThumbnailRequest {
+    ClipId clip_id{};
+    std::vector<FrameNumber> timeline_frames{};
+    int width{160};
+    int height{90};
+};
+
+struct ClipThumbnail {
+    FrameNumber timeline_frame{0};
+    FrameNumber source_frame{0};
+    Resolution resolution{};
+    std::vector<std::uint8_t> rgba8{};
+
+    [[nodiscard]] bool valid() const noexcept {
+        return resolution.valid() &&
+               rgba8.size() >=
+                   static_cast<std::size_t>(resolution.width) * resolution.height * 4U;
+    }
+};
+
+struct AudioWaveformQuery {
+    ClipId clip_id{};
+    int buckets{256};
+};
+
+struct AudioWaveformSnapshot {
+    ClipId clip_id{};
+    int buckets{0};
+    std::vector<float> min_peaks{};
+    std::vector<float> max_peaks{};
+    bool available{false};
+};
+
 struct MediaSearchQuery {
     std::string text{};
     std::optional<std::string> tag{};

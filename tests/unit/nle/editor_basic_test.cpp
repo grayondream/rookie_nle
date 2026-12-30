@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
+#include <fstream>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -556,6 +558,126 @@ TEST(EditorBasicTest, TimelineV4MetadataRoundTrips) {
     EXPECT_FALSE(decoded.value().tracks.front().clips.front().effects.front().enabled);
     EXPECT_EQ(decoded.value().tracks.front().clips.front().variant, "v2");
     EXPECT_EQ(decoded.value().ui_state.at("timeline.cursor"), "dashed");
+}
+
+void write_tone_wav(const std::filesystem::path& path, int sample_rate, int channels,
+                    std::size_t frames) {
+    const std::uint32_t data_bytes =
+        static_cast<std::uint32_t>(frames * static_cast<std::size_t>(channels) * 2U);
+    std::ofstream stream(path, std::ios::binary);
+    ASSERT_TRUE(stream.is_open());
+    auto u16 = [&](std::uint16_t value) {
+        const char bytes[2] = {static_cast<char>(value & 0xFF),
+                               static_cast<char>((value >> 8) & 0xFF)};
+        stream.write(bytes, 2);
+    };
+    auto u32 = [&](std::uint32_t value) {
+        const char bytes[4] = {static_cast<char>(value & 0xFF),
+                               static_cast<char>((value >> 8) & 0xFF),
+                               static_cast<char>((value >> 16) & 0xFF),
+                               static_cast<char>((value >> 24) & 0xFF)};
+        stream.write(bytes, 4);
+    };
+    stream.write("RIFF", 4);
+    u32(36U + data_bytes);
+    stream.write("WAVE", 4);
+    stream.write("fmt ", 4);
+    u32(16);
+    u16(1);
+    u16(static_cast<std::uint16_t>(channels));
+    u32(static_cast<std::uint32_t>(sample_rate));
+    u32(static_cast<std::uint32_t>(sample_rate * channels * 2));
+    u16(static_cast<std::uint16_t>(channels * 2));
+    u16(16);
+    stream.write("data", 4);
+    u32(data_bytes);
+    constexpr double kTwoPi = 6.28318530717958647692;
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        const double phase =
+            kTwoPi * 440.0 * static_cast<double>(frame) / static_cast<double>(sample_rate);
+        const auto sample = static_cast<std::int16_t>(std::lround(std::sin(phase) * 0.5 * 32767.0));
+        for (int channel = 0; channel < channels; ++channel) {
+            u16(static_cast<std::uint16_t>(sample));
+        }
+    }
+}
+
+TEST(EditorBasicTest, ThumbnailsAndAudioWaveform) {
+    TempDir directory;
+    const auto video_path = directory.path() / "tone.mp4";
+    write_dummy_file(video_path);
+    const auto audio_path = directory.path() / "tone.wav";
+    write_tone_wav(audio_path, 48000, 2, 48000);
+
+    auto session = open_empty_session();
+    ASSERT_NE(session, nullptr);
+    const MediaId video_id = import_dummy_media(*session, video_path);
+    ASSERT_FALSE(video_id.is_nil());
+    ASSERT_TRUE(session->media().import_media({audio_path}).ok());
+    MediaId audio_id{};
+    ASSERT_TRUE(wait_until(*session, [&]() {
+        auto assets = session->media().assets();
+        if (!assets.ok() || assets.value().size() < 2U) {
+            return false;
+        }
+        for (const MediaAsset& asset : assets.value()) {
+            if (asset.type == MediaType::Audio) {
+                audio_id = asset.id;
+                return true;
+            }
+        }
+        return false;
+    }));
+    ASSERT_FALSE(audio_id.is_nil());
+
+    auto thumbnail = session->media().thumbnail(video_id, Resolution{8, 8});
+    ASSERT_TRUE(thumbnail.ok()) << thumbnail.status().message();
+    EXPECT_TRUE(thumbnail.value().valid());
+    EXPECT_LE(thumbnail.value().resolution.width, 8);
+    EXPECT_LE(thumbnail.value().resolution.height, 8);
+
+    const TrackId video_track = add_video_track(*session, "V1");
+    const ClipId video_clip = insert_clip(*session, video_track, video_id);
+    ClipThumbnailRequest request;
+    request.clip_id = video_clip;
+    request.timeline_frames = {0, 2};
+    request.width = 8;
+    request.height = 8;
+    auto thumbnails = session->timeline().clip_thumbnails(request);
+    ASSERT_TRUE(thumbnails.ok()) << thumbnails.status().message();
+    ASSERT_EQ(thumbnails.value().size(), 2U);
+    EXPECT_TRUE(thumbnails.value().front().valid());
+    EXPECT_EQ(thumbnails.value().front().timeline_frame, 0);
+    EXPECT_EQ(thumbnails.value().back().timeline_frame, 2);
+
+    AddTrackCommand audio_track_command;
+    audio_track_command.kind = TrackKind::Audio;
+    audio_track_command.name = "A1";
+    auto audio_track_result = session->edit().submit(audio_track_command);
+    ASSERT_TRUE(audio_track_result.ok());
+    const TrackId audio_track{audio_track_result.value().affected.front()};
+    InsertClipCommand audio_clip_command;
+    audio_clip_command.track = audio_track;
+    audio_clip_command.media = audio_id;
+    audio_clip_command.timeline_range = FrameRange{0, 15};
+    audio_clip_command.source_range = FrameRange{0, 15};
+    audio_clip_command.link_audio = false;
+    auto audio_clip_result = session->edit().submit(audio_clip_command);
+    ASSERT_TRUE(audio_clip_result.ok()) << audio_clip_result.status().message();
+    const ClipId audio_clip{audio_clip_result.value().affected.front()};
+    AudioWaveformQuery query;
+    query.clip_id = audio_clip;
+    query.buckets = 32;
+    auto waveform = session->timeline().audio_waveform(query);
+    ASSERT_TRUE(waveform.ok()) << waveform.status().message();
+    EXPECT_TRUE(waveform.value().available);
+    ASSERT_EQ(waveform.value().buckets, 32);
+    ASSERT_EQ(waveform.value().max_peaks.size(), 32U);
+    float peak = 0.0F;
+    for (float value : waveform.value().max_peaks) {
+        peak = std::max(peak, std::abs(value));
+    }
+    EXPECT_GT(peak, 0.2F);
 }
 
 }  // namespace
