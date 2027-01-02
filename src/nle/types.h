@@ -398,6 +398,13 @@ enum class ParamValueType {
     String,
 };
 
+enum class NodeTier {
+    Clip,
+    Processing,
+    Render,
+    Action,
+};
+
 struct EnumOption {
     std::string value{};
     std::string label{};
@@ -422,6 +429,8 @@ struct EffectDescriptor {
     std::vector<std::string> tags{};
     bool available{true};
     std::string unavailable_reason{};
+    std::string type_id{};
+    std::uint32_t type_version{1};
 };
 
 struct TransitionDescriptor {
@@ -431,6 +440,8 @@ struct TransitionDescriptor {
     std::vector<std::string> tags{};
     bool available{true};
     std::string unavailable_reason{};
+    std::string type_id{};
+    std::uint32_t type_version{1};
 };
 
 struct NodeCatalogEntry {
@@ -445,6 +456,8 @@ struct NodeCatalogEntry {
     bool is_switch{false};
     bool is_compare{false};
     bool is_boolean{false};
+    std::uint32_t type_version{1};
+    NodeTier tier{NodeTier::Render};
 };
 
 struct MediaAttributeDescriptor {

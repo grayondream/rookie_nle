@@ -1,0 +1,150 @@
+#include "plugin/node_registry.h"
+
+#include <algorithm>
+#include <set>
+#include <utility>
+
+namespace rookie::nle {
+namespace {
+
+base::Status validate_descriptor(const NodeDescriptor& descriptor) {
+    if (descriptor.type_id.empty()) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type id is empty");
+    }
+    if (descriptor.version == 0) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type version must be positive");
+    }
+    std::set<std::string> input_names;
+    for (const NodeSocketDescriptor& input : descriptor.inputs) {
+        if (input.name.empty()) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "node input port name is empty");
+        }
+        if (!input_names.insert(input.name).second) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "duplicate node input port: " + input.name);
+        }
+    }
+    std::set<std::string> output_names;
+    for (const NodeSocketDescriptor& output : descriptor.outputs) {
+        if (output.name.empty()) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "node output port name is empty");
+        }
+        if (!output_names.insert(output.name).second) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "duplicate node output port: " + output.name);
+        }
+    }
+    std::set<std::string> param_names;
+    for (const ParamDescriptor& param : descriptor.params) {
+        if (param.id.empty()) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "node parameter id is empty");
+        }
+        if (!param_names.insert(param.id).second) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "duplicate node parameter: " + param.id);
+        }
+        bool matches = false;
+        switch (param.type) {
+            case ParamValueType::Int:
+                matches = std::holds_alternative<std::int64_t>(param.default_value);
+                break;
+            case ParamValueType::Float:
+                matches = std::holds_alternative<float>(param.default_value);
+                break;
+            case ParamValueType::Bool:
+                matches = std::holds_alternative<bool>(param.default_value);
+                break;
+            case ParamValueType::String:
+                matches = std::holds_alternative<std::string>(param.default_value);
+                break;
+        }
+        if (!matches) {
+            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                       "parameter default type mismatch: " + param.id);
+        }
+    }
+    return base::Status::success();
+}
+
+}  // namespace
+
+base::Status NodeRegistry::register_descriptor(NodeDescriptor descriptor, std::string plugin_id) {
+    const base::Status valid = validate_descriptor(descriptor);
+    if (!valid.ok()) {
+        return valid;
+    }
+    const auto key = std::make_pair(descriptor.type_id, descriptor.version);
+    if (entries_.contains(key)) {
+        return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                   "node type already registered: " + descriptor.type_id);
+    }
+    entries_.emplace(key, Entry{std::move(descriptor), std::move(plugin_id)});
+    return base::Status::success();
+}
+
+base::Result<NodeDescriptor> NodeRegistry::descriptor(
+    const std::string& type_id, std::optional<std::uint32_t> version) const {
+    if (type_id.empty()) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type id is empty");
+    }
+    if (version.has_value()) {
+        const auto iterator = entries_.find({type_id, *version});
+        if (iterator == entries_.end()) {
+            return base::Status::error(base::ErrorCode::kNotFound,
+                                       "node type not registered: " + type_id);
+        }
+        return iterator->second.descriptor;
+    }
+    const auto iterator = entries_.lower_bound({type_id, 0});
+    if (iterator == entries_.end() || iterator->first.first != type_id) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "node type not registered: " + type_id);
+    }
+    auto best = iterator;
+    for (auto current = iterator; current != entries_.end() &&
+                                  current->first.first == type_id;
+         ++current) {
+        if (current->first.second > best->first.second) {
+            best = current;
+        }
+    }
+    return best->second.descriptor;
+}
+
+std::vector<NodeDescriptor> NodeRegistry::list(std::optional<NodeTier> tier) const {
+    std::vector<NodeDescriptor> result;
+    result.reserve(entries_.size());
+    for (const auto& [key, entry] : entries_) {
+        (void)key;
+        if (tier.has_value() && entry.descriptor.tier != *tier) {
+            continue;
+        }
+        result.push_back(entry.descriptor);
+    }
+    std::sort(result.begin(), result.end(),
+              [](const NodeDescriptor& lhs, const NodeDescriptor& rhs) {
+                  if (lhs.type_id != rhs.type_id) {
+                      return lhs.type_id < rhs.type_id;
+                  }
+                  return lhs.version < rhs.version;
+              });
+    return result;
+}
+
+void NodeRegistry::remove_plugin(const std::string& plugin_id) {
+    for (auto iterator = entries_.begin(); iterator != entries_.end();) {
+        if (iterator->second.plugin_id == plugin_id) {
+            iterator = entries_.erase(iterator);
+        } else {
+            ++iterator;
+        }
+    }
+}
+
+}  // namespace rookie::nle
