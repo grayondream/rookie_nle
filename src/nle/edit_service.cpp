@@ -2537,11 +2537,55 @@ bool EditService::in_transaction() const {
 }
 
 std::vector<EffectDescriptor> EditService::effect_catalog() const {
-    return rookie::nle::effect_catalog();
+    std::vector<EffectDescriptor> catalog = rookie::nle::effect_catalog();
+    if (session_ == nullptr || session_->node_registry == nullptr) {
+        return catalog;
+    }
+    std::set<std::string> known;
+    for (const EffectDescriptor& descriptor : catalog) {
+        known.insert(descriptor.type_id);
+    }
+    for (const NodeDescriptor& descriptor : session_->node_registry->list()) {
+        if (descriptor.category != "Effect" || known.contains(descriptor.type_id)) {
+            continue;
+        }
+        EffectDescriptor extra;
+        extra.type = EffectType::Custom;
+        extra.name = descriptor.display_name;
+        extra.params = descriptor.params;
+        extra.tags = descriptor.tags;
+        extra.available = true;
+        extra.type_id = descriptor.type_id;
+        extra.type_version = descriptor.version;
+        catalog.push_back(std::move(extra));
+    }
+    return catalog;
 }
 
 std::vector<TransitionDescriptor> EditService::transition_catalog() const {
-    return rookie::nle::transition_catalog();
+    std::vector<TransitionDescriptor> catalog = rookie::nle::transition_catalog();
+    if (session_ == nullptr || session_->node_registry == nullptr) {
+        return catalog;
+    }
+    std::set<std::string> known;
+    for (const TransitionDescriptor& descriptor : catalog) {
+        known.insert(descriptor.type_id);
+    }
+    for (const NodeDescriptor& descriptor : session_->node_registry->list()) {
+        if (descriptor.category != "Transition" || known.contains(descriptor.type_id)) {
+            continue;
+        }
+        TransitionDescriptor extra;
+        extra.kind = TransKind::Custom;
+        extra.name = descriptor.display_name;
+        extra.params = descriptor.params;
+        extra.tags = descriptor.tags;
+        extra.available = true;
+        extra.type_id = descriptor.type_id;
+        extra.type_version = descriptor.version;
+        catalog.push_back(std::move(extra));
+    }
+    return catalog;
 }
 
 base::Result<TimelineSelection> EditService::selection() const {
@@ -2656,6 +2700,12 @@ std::vector<NodeCatalogEntry> EditService::node_catalog() const {
     std::set<std::string> known;
     for (const NodeCatalogEntry& entry : catalog) {
         known.insert(entry.type);
+    }
+    for (const EffectDescriptor& effect : rookie::nle::effect_catalog()) {
+        known.insert(effect.type_id);
+    }
+    for (const TransitionDescriptor& transition : rookie::nle::transition_catalog()) {
+        known.insert(transition.type_id);
     }
     for (const NodeDescriptor& descriptor : session_->node_registry->list()) {
         if (known.contains(descriptor.type_id)) {

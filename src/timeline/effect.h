@@ -49,6 +49,8 @@ struct ParamSet {
 struct Effect {
     EffectId id{};
     EffectType type{EffectType::Custom};
+    std::string type_id{};
+    std::uint32_t type_version{1};
     ParamSet params{};
     FrameRange active_range{0, 0};
     bool enabled{true};
@@ -68,6 +70,8 @@ struct Transition {
     TransitionId id{};
     Boundary boundary{Boundary::Out};
     TransKind kind{TransKind::CrossDissolve};
+    std::string type_id{};
+    std::uint32_t type_version{1};
     FrameNumber duration{0};
     ParamSet params{};
 

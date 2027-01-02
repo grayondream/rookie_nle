@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "error/result.h"
@@ -11,6 +12,8 @@ namespace rookie::nle {
 [[nodiscard]] std::vector<EffectDescriptor> effect_catalog();
 [[nodiscard]] std::vector<TransitionDescriptor> transition_catalog();
 
+[[nodiscard]] std::string effect_type_id(EffectType type);
+[[nodiscard]] std::string transition_type_id(TransKind kind);
 [[nodiscard]] base::Result<EffectDescriptor> effect_descriptor(EffectType type);
 [[nodiscard]] base::Result<TransitionDescriptor> transition_descriptor(TransKind kind);
 

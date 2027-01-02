@@ -1,5 +1,6 @@
 #include "plugin/builtins.h"
 
+#include "algorithm/algorithm_registry.h"
 #include "plugin/node_descriptor.h"
 
 namespace rookie::nle {
@@ -31,6 +32,38 @@ NodeDescriptor descriptor_from_catalog(const NodeCatalogEntry& entry) {
 void register_builtin_nodes(NodeRegistry& registry) {
     for (const NodeCatalogEntry& entry : builtin_catalog_snapshot()) {
         (void)registry.register_descriptor(descriptor_from_catalog(entry), "builtin");
+    }
+    for (const EffectDescriptor& effect : effect_catalog()) {
+        NodeDescriptor descriptor;
+        descriptor.type_id = effect.type_id.empty() ? effect_type_id(effect.type)
+                                                    : effect.type_id;
+        descriptor.version = effect.type_version;
+        descriptor.tier = NodeTier::Render;
+        descriptor.display_name = effect.name;
+        descriptor.category = "Effect";
+        descriptor.tags = effect.tags;
+        descriptor.inputs = {NodeSocketDescriptor{"In", SocketType::Media, false}};
+        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
+        descriptor.params = effect.params;
+        descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
+        (void)registry.register_descriptor(std::move(descriptor), "builtin");
+    }
+    for (const TransitionDescriptor& transition : transition_catalog()) {
+        NodeDescriptor descriptor;
+        descriptor.type_id = transition.type_id.empty()
+                                 ? transition_type_id(transition.kind)
+                                 : transition.type_id;
+        descriptor.version = transition.type_version;
+        descriptor.tier = NodeTier::Render;
+        descriptor.display_name = transition.name;
+        descriptor.category = "Transition";
+        descriptor.tags = transition.tags;
+        descriptor.inputs = {NodeSocketDescriptor{"Previous", SocketType::Media, false},
+                             NodeSocketDescriptor{"Next", SocketType::Media, false}};
+        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
+        descriptor.params = transition.params;
+        descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
+        (void)registry.register_descriptor(std::move(descriptor), "builtin");
     }
 }
 

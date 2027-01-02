@@ -17,6 +17,8 @@ const RookieParamDescC kParams[] = {
 const RookieNodeDescC kNodes[] = {
     {"test.render.passthrough", 1, ROOKIE_NODE_TIER_RENDER, "Test Passthrough", "Test",
      kInputs, 1, kOutputs, 1, kParams, 1, 1ULL << 1, 1, 1, 1},
+    {"test.effect.tint", 2, ROOKIE_NODE_TIER_RENDER, "Test Tint", "Effect",
+     kInputs, 1, kOutputs, 1, kParams, 1, 1ULL << 1, 1, 1, 1},
 };
 
 const RookiePluginManifest kManifest = {
@@ -25,7 +27,7 @@ const RookiePluginManifest kManifest = {
     "test.fixture",
     "1.0.0",
     kNodes,
-    1,
+    2,
     nullptr,
     0,
     nullptr,

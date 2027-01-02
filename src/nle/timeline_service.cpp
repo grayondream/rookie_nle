@@ -79,6 +79,9 @@ EffectSnapshot make_effect_snapshot(const Effect& effect, FrameRange fallback) {
     EffectSnapshot effect_snapshot;
     effect_snapshot.id = effect.id;
     effect_snapshot.type = effect.type;
+    effect_snapshot.type_id = effect.type_id.empty() ? effect_type_id(effect.type)
+                                                     : effect.type_id;
+    effect_snapshot.type_version = effect.type_version;
     effect_snapshot.display_name = effect_name(effect.type);
     effect_snapshot.active_range =
         effect.active_range.empty() ? fallback : effect.active_range;
@@ -200,6 +203,10 @@ TrackSnapshot build_track_snapshot(
             transition_snapshot.id = transition.id;
             transition_snapshot.boundary = transition.boundary;
             transition_snapshot.kind = transition.kind;
+            transition_snapshot.type_id = transition.type_id.empty()
+                                              ? transition_type_id(transition.kind)
+                                              : transition.type_id;
+            transition_snapshot.type_version = transition.type_version;
             transition_snapshot.duration = transition.duration;
             transition_snapshot.params = snapshot_params(transition.params);
             clip_snapshot.transitions.push_back(std::move(transition_snapshot));

@@ -9,6 +9,41 @@
 #include "algorithm/sticker_renderer.h"
 
 namespace rookie::nle {
+
+
+std::string effect_type_id(EffectType type) {
+    const char* name = "custom";
+    switch (type) {
+        case EffectType::Blur: name = "blur"; break;
+        case EffectType::Brightness: name = "brightness"; break;
+        case EffectType::Contrast: name = "contrast"; break;
+        case EffectType::Saturation: name = "saturation"; break;
+        case EffectType::Invert: name = "invert"; break;
+        case EffectType::ColorConvert: name = "color_convert"; break;
+        case EffectType::Scale: name = "scale"; break;
+        case EffectType::ModelSegmentation: name = "model_segmentation"; break;
+        case EffectType::ModelGeneric: name = "model_generic"; break;
+        case EffectType::Custom: name = "custom"; break;
+        case EffectType::Sticker: name = "sticker"; break;
+        case EffectType::Rotate: name = "rotate"; break;
+        case EffectType::Grayscale: name = "grayscale"; break;
+        case EffectType::Starlight: name = "starlight"; break;
+    }
+    return std::string("rookie.effect.") + name;
+}
+
+std::string transition_type_id(TransKind kind) {
+    const char* name = "custom";
+    switch (kind) {
+        case TransKind::CrossDissolve: name = "cross_dissolve"; break;
+        case TransKind::Wipe: name = "wipe"; break;
+        case TransKind::DipToBlack: name = "dip_to_black"; break;
+        case TransKind::Custom: name = "custom"; break;
+    }
+    return std::string("rookie.transition.") + name;
+}
+
+
 namespace {
 
 ParamDescriptor float_param(std::string id, std::string label, float default_value, double min,
@@ -216,6 +251,8 @@ std::vector<TransitionDescriptor>& mutable_transition_catalog() {
 std::vector<EffectDescriptor> effect_catalog() {
     std::vector<EffectDescriptor> catalog = mutable_effect_catalog();
     for (EffectDescriptor& descriptor : catalog) {
+        descriptor.type_id = effect_type_id(descriptor.type);
+        descriptor.type_version = 1;
         if (descriptor.type == EffectType::Sticker) {
             descriptor.available = has_sticker_renderer_backend();
             descriptor.unavailable_reason =
@@ -244,6 +281,8 @@ std::vector<TransitionDescriptor> transition_catalog() {
     std::vector<TransitionDescriptor> catalog = mutable_transition_catalog();
     const bool renderer_available = has_transition_renderer_backend();
     for (TransitionDescriptor& descriptor : catalog) {
+        descriptor.type_id = transition_type_id(descriptor.kind);
+        descriptor.type_version = 1;
         if (descriptor.kind == TransKind::Custom) {
             descriptor.available = false;
             descriptor.unavailable_reason = "custom transition has no registered backend";
@@ -289,6 +328,8 @@ base::Result<Effect> make_default_effect(EffectType type, EffectId id,
     Effect effect;
     effect.id = id;
     effect.type = type;
+    effect.type_id = descriptor.value().type_id;
+    effect.type_version = descriptor.value().type_version;
     effect.active_range = active_range;
     for (const ParamDescriptor& param : descriptor.value().params) {
         effect.params.set(param.id, param.default_value);
@@ -310,6 +351,8 @@ base::Result<Transition> make_default_transition(TransKind kind, TransitionId id
     transition.id = id;
     transition.boundary = boundary;
     transition.kind = kind;
+    transition.type_id = descriptor.value().type_id;
+    transition.type_version = descriptor.value().type_version;
     transition.duration = duration;
     for (const ParamDescriptor& param : descriptor.value().params) {
         transition.params.set(param.id, param.default_value);

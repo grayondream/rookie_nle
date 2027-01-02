@@ -8,7 +8,10 @@
 #include <vector>
 
 #include "nle/nle.h"
+#include "algorithm/algorithm_registry.h"
+#include "plugin/builtins.h"
 #include "plugin/node_registry.h"
+#include "nle/commands.h"
 
 namespace rookie::nle {
 namespace {
@@ -137,4 +140,87 @@ TEST(PluginLoaderTest, DestroyingSessionUnloadsPluginAndAllowsReopen) {
 }
 
 }  // namespace
+}  // namespace rookie::nle
+
+namespace rookie::nle {
+
+TEST(PluginLoaderTest, BuiltinCatalogsAreRegisteredInNodeRegistry) {
+    auto registry = std::make_shared<NodeRegistry>();
+    register_builtin_nodes(*registry);
+    for (const EffectDescriptor& effect : effect_catalog()) {
+        ASSERT_FALSE(effect.type_id.empty());
+        auto descriptor = registry->descriptor(effect.type_id, effect.type_version);
+        ASSERT_TRUE(descriptor.ok()) << effect.type_id;
+        EXPECT_EQ(descriptor.value().category, "Effect");
+    }
+    for (const TransitionDescriptor& transition : transition_catalog()) {
+        ASSERT_FALSE(transition.type_id.empty());
+        auto descriptor = registry->descriptor(transition.type_id, transition.type_version);
+        ASSERT_TRUE(descriptor.ok()) << transition.type_id;
+        EXPECT_EQ(descriptor.value().category, "Transition");
+    }
+    for (const NodeCatalogEntry& entry : builtin_catalog_snapshot()) {
+        auto descriptor = registry->descriptor(entry.type, entry.type_version);
+        ASSERT_TRUE(descriptor.ok()) << entry.type;
+    }
+}
+
+TEST(PluginLoaderTest, PluginEffectAppearsInEffectCatalogWithTypeId) {
+    const std::filesystem::path plugin = find_test_plugin();
+    ASSERT_FALSE(plugin.empty());
+    TempPluginDir directory(plugin);
+    SessionOptions options;
+    options.plugin_dirs = {directory.directory};
+    auto opened = NleSession::open(options);
+    ASSERT_TRUE(opened.ok()) << opened.status().message();
+    auto session = std::move(opened).value();
+    bool found = false;
+    for (const EffectDescriptor& descriptor : session->edit().effect_catalog()) {
+        if (descriptor.type_id == "test.effect.tint") {
+            found = true;
+            EXPECT_EQ(descriptor.type_version, 2U);
+            EXPECT_EQ(descriptor.name, "Test Tint");
+            EXPECT_TRUE(descriptor.available);
+        }
+    }
+    EXPECT_TRUE(found);
+}
+
+TEST(PluginLoaderTest, EffectSnapshotPreservesTypeIdAndVersion) {
+    auto opened = NleSession::open(SessionOptions{});
+    ASSERT_TRUE(opened.ok()) << opened.status().message();
+    auto session = std::move(opened).value();
+    AddTrackCommand video_command;
+    video_command.kind = TrackKind::Video;
+    video_command.name = "V1";
+    auto video_result = session->edit().submit(video_command);
+    ASSERT_TRUE(video_result.ok()) << video_result.status().message();
+    AddTrackCommand effect_track_command;
+    effect_track_command.kind = TrackKind::Effect;
+    effect_track_command.parent = video_result.value().affected.front();
+    effect_track_command.effect_type = EffectType::Brightness;
+    effect_track_command.name = "FX";
+    auto effect_result = session->edit().submit(effect_track_command);
+    ASSERT_TRUE(effect_result.ok()) << effect_result.status().message();
+    auto snapshot = session->timeline().snapshot();
+    ASSERT_TRUE(snapshot.ok()) << snapshot.status().message();
+    ASSERT_EQ(snapshot.value().tracks.size(), 2U);
+    const TrackSnapshot* effect_track = nullptr;
+    for (const TrackSnapshot& track : snapshot.value().tracks) {
+        if (track.kind == TrackKind::Effect) {
+            effect_track = &track;
+        }
+    }
+    ASSERT_NE(effect_track, nullptr);
+    ASSERT_EQ(effect_track->effects.size(), 1U);
+    const EffectSnapshot& effect = effect_track->effects.front();
+    EXPECT_EQ(effect.type_id, "rookie.effect.brightness");
+    EXPECT_EQ(effect.type_version, 1U);
+    const auto transition = make_default_transition(TransKind::CrossDissolve, TransitionId{},
+                                                    Boundary::Out, 4);
+    ASSERT_TRUE(transition.ok()) << transition.status().message();
+    EXPECT_EQ(transition.value().type_id, "rookie.transition.cross_dissolve");
+    EXPECT_EQ(transition.value().type_version, 1U);
+}
+
 }  // namespace rookie::nle

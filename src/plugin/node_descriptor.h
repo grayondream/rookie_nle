@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "core/node_resource.h"
 #include "nle/types.h"
 
 namespace rookie::nle {

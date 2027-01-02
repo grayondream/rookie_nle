@@ -88,6 +88,8 @@ struct ParamSetSnapshot {
 struct EffectSnapshot {
     EffectId id{};
     EffectType type{EffectType::Custom};
+    std::string type_id{};
+    std::uint32_t type_version{1};
     std::string display_name{};
     FrameRange active_range{};
     ParamSetSnapshot params{};
@@ -118,6 +120,8 @@ struct TransitionSnapshot {
     TransitionId id{};
     Boundary boundary{Boundary::Out};
     TransKind kind{TransKind::CrossDissolve};
+    std::string type_id{};
+    std::uint32_t type_version{1};
     FrameNumber duration{0};
     ParamSetSnapshot params{};
 };
