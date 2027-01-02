@@ -491,6 +491,37 @@ ParamValue default_param_value(const ParamDescriptor& descriptor) {
     return value != nullptr ? *value : 0.0F;
 }
 
+GraphNode make_descriptor_node(const NodeDescriptor& descriptor, const NodeId& id) {
+    GraphNode node;
+    node.id = id;
+    node.type = descriptor.type_id;
+    node.name = descriptor.display_name.empty() ? descriptor.type_id : descriptor.display_name;
+    node.is_frame = descriptor.type_id == "frame";
+    node.is_reroute = descriptor.type_id == "reroute";
+    node.is_switch = descriptor.type_id == "switch";
+    node.is_compare = descriptor.type_id == "compare";
+    node.is_boolean = descriptor.type_id == "boolean";
+    for (const NodeSocketDescriptor& socket : descriptor.inputs) {
+        node.inputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
+    }
+    for (const NodeSocketDescriptor& socket : descriptor.outputs) {
+        node.outputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
+    }
+    for (const ParamDescriptor& descriptor_param : descriptor.params) {
+        GraphParam param;
+        param.id = descriptor_param.id;
+        param.label = descriptor_param.label;
+        param.mode = "constant";
+        param.value = default_param_value(descriptor_param);
+        param.accepts_field = descriptor_param.type == ParamValueType::Float;
+        if (param.accepts_field) {
+            param.domain = FieldDomain::Pixel;
+        }
+        node.params.push_back(std::move(param));
+    }
+    return node;
+}
+
 GraphNode make_catalog_node(const NodeCatalogEntry& entry, const NodeId& id) {
     GraphNode node;
     node.id = id;
@@ -538,22 +569,56 @@ NodeGroup make_node_group_for_effect(const Effect& effect, const std::string& di
         group.nodes.push_back(std::move(node));
         return id;
     };
-    append_node("group_input");
+    const std::string input_id = append_node("group_input");
     const std::string effect_node_id = append_node("effect");
-    append_node("group_output");
+    const std::string output_id = append_node("group_output");
+    for (GraphNode& node : group.nodes) {
+        if (node.id.to_string() == input_id) {
+            node.outputs = {GraphSocket{"Out", SocketType::Media, false}};
+        } else if (node.id.to_string() == output_id) {
+            node.inputs = {GraphSocket{"In", SocketType::Media, false}};
+        }
+    }
     if (auto descriptor = effect_descriptor(effect.type); descriptor.ok()) {
         for (GraphNode& node : group.nodes) {
             if (node.id.to_string() != effect_node_id) {
                 continue;
             }
             node.name = display_name;
-            for (GraphParam& param : node.params) {
+            node.params.clear();
+            for (const ParamDescriptor& param : descriptor.value().params) {
+                GraphParam graph_param;
+                graph_param.id = param.id;
+                graph_param.label = param.label;
+                graph_param.mode = "constant";
+                graph_param.value = default_param_value(param);
+                graph_param.accepts_field = param.type == ParamValueType::Float;
+                if (graph_param.accepts_field) {
+                    graph_param.domain = FieldDomain::Pixel;
+                }
                 const auto iterator = effect.params.constants.find(param.id);
                 if (iterator != effect.params.constants.end()) {
-                    param.value = iterator->second;
+                    graph_param.value = iterator->second;
                 }
+                node.params.push_back(std::move(graph_param));
             }
         }
+    }
+    const auto find_id = [&group](const std::string& text) {
+        for (const GraphNode& node : group.nodes) {
+            if (node.id.to_string() == text) {
+                return node.id;
+            }
+        }
+        return NodeId{};
+    };
+    if (!find_id(input_id).is_nil() && !find_id(effect_node_id).is_nil()) {
+        group.links.push_back(
+            GraphLink{find_id(input_id), 0, find_id(effect_node_id), 0, SocketType::Media});
+    }
+    if (!find_id(effect_node_id).is_nil() && !find_id(output_id).is_nil()) {
+        group.links.push_back(
+            GraphLink{find_id(effect_node_id), 0, find_id(output_id), 0, SocketType::Media});
     }
     return group;
 }
@@ -575,9 +640,16 @@ NodeGroup make_node_group_for_descriptor(const NodeDescriptor& descriptor, const
         group.nodes.push_back(std::move(node));
         return id;
     };
-    append_node("group_input");
+    const std::string input_id = append_node("group_input");
     const std::string effect_node_id = append_node("effect");
-    append_node("group_output");
+    const std::string output_id = append_node("group_output");
+    for (GraphNode& node : group.nodes) {
+        if (node.id.to_string() == input_id) {
+            node.outputs = {GraphSocket{"Out", SocketType::Media, false}};
+        } else if (node.id.to_string() == output_id) {
+            node.inputs = {GraphSocket{"In", SocketType::Media, false}};
+        }
+    }
     for (GraphNode& node : group.nodes) {
         if (node.id.to_string() != effect_node_id) {
             continue;
@@ -603,6 +675,22 @@ NodeGroup make_node_group_for_descriptor(const NodeDescriptor& descriptor, const
                 param.value = iterator->second;
             }
         }
+    }
+    const auto find_group_node_id = [&group](const std::string& text) {
+        for (const GraphNode& node : group.nodes) {
+            if (node.id.to_string() == text) {
+                return node.id;
+            }
+        }
+        return NodeId{};
+    };
+    if (!find_group_node_id(input_id).is_nil() && !find_group_node_id(effect_node_id).is_nil()) {
+        group.links.push_back(GraphLink{find_group_node_id(input_id), 0,
+                                        find_group_node_id(effect_node_id), 0, SocketType::Media});
+    }
+    if (!find_group_node_id(effect_node_id).is_nil() && !find_group_node_id(output_id).is_nil()) {
+        group.links.push_back(GraphLink{find_group_node_id(effect_node_id), 0,
+                                        find_group_node_id(output_id), 0, SocketType::Media});
     }
     return group;
 }
@@ -1980,7 +2068,14 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 }
                 const auto catalog = build_node_catalog();
                 const NodeCatalogEntry* entry = find_catalog_entry(catalog, item.type);
-                if (entry == nullptr) {
+                std::optional<NodeDescriptor> registry_descriptor;
+                if (session.node_registry != nullptr) {
+                    auto resolved = session.node_registry->descriptor(item.type);
+                    if (resolved.ok()) {
+                        registry_descriptor = resolved.value();
+                    }
+                }
+                if (entry == nullptr && !registry_descriptor.has_value()) {
                     return not_found("node type is not registered");
                 }
                 const NodeId id = item.id.is_nil() ? generate_uuid_v7() : item.id;
@@ -1993,7 +2088,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                         return base::Status::error(base::ErrorCode::kAlreadyExists,
                                                    "node already exists in group");
                     }
-                    GraphNode node = make_catalog_node(*entry, id);
+                    GraphNode node = registry_descriptor.has_value()
+                                         ? make_descriptor_node(*registry_descriptor, id)
+                                         : make_catalog_node(*entry, id);
                     node.x = item.x;
                     node.y = item.y;
                     group.nodes.push_back(std::move(node));
@@ -2147,6 +2244,23 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     GraphParam* param = find_graph_param(*node, item.param);
                     if (param == nullptr) {
                         return not_found("node parameter not found");
+                    }
+                    if (session.node_registry != nullptr) {
+                        auto descriptor = session.node_registry->descriptor(node->type);
+                        if (descriptor.ok()) {
+                            auto param_descriptor =
+                                find_param(descriptor.value().params, item.param);
+                            if (param_descriptor.ok()) {
+                                const base::Status valid =
+                                    validate_param_value(param_descriptor.value(), item.value);
+                                if (!valid.ok()) {
+                                    return valid;
+                                }
+                            }
+                        }
+                    } else if (param->value.has_value() &&
+                               param->value->index() != item.value.index()) {
+                        return invalid("node parameter type mismatch");
                     }
                     param->value = item.value;
                     param->mode = "constant";

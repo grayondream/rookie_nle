@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "algorithm/algorithm_registry.h"
+#include "graph/node_group_compiler.h"
 #include "graph/nodes.h"
 #include "graph/render_node_adapter.h"
 #include "plugin/render_builtins.h"
@@ -335,6 +336,57 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                     !effect.active_range.intersect(project_range).has_value()) {
                     continue;
                 }
+                if (!effect.node_group_id.empty()) {
+                    if (!state.options.registry) {
+                        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                                   "node registry is not configured");
+                    }
+                    const auto group_id = UUID128::from_string(effect.node_group_id);
+                    const NodeGroup* group =
+                        group_id.has_value() ? timeline.find_node_group(*group_id) : nullptr;
+                    if (group == nullptr) {
+                        return base::Status::errorf(base::ErrorCode::kNotFound,
+                                                    "node group not found: {}",
+                                                    effect.node_group_id);
+                    }
+                    const NodeGroupCompiler compiler(state.options.registry);
+                    RenderPrepareFactory prepare_factory(
+                        [&state, &mapper, &spec, &clip, &effect, &target_desc](
+                            NodeId id, const std::string& type_id, std::uint32_t version,
+                            const RenderPrepareContext& context)
+                            -> base::Result<std::shared_ptr<INode>> {
+                            RenderPrepareContext prepare = context;
+                            prepare.id = id;
+                            prepare.type_id = type_id;
+                            prepare.type_version = version;
+                            prepare.clip_range = clip.timeline_range;
+                            prepare.active_range = effect.active_range;
+                            prepare.output_desc = target_desc;
+                            prepare.mapper = mapper;
+                            prepare.output_spec = spec;
+                            for (const auto& [name, value] : effect.params.constants) {
+                                prepare.params.constants[name] = value;
+                            }
+                            for (const auto& [name, track] : effect.params.tracks) {
+                                prepare.params.tracks[name] = track;
+                            }
+                            prepare.proxy_mode = state.options.proxy_mode;
+                            prepare.media_root = state.options.media_root;
+                            auto made = make_render_node(state, id, type_id, version,
+                                                         NodeType::Effect, prepare);
+                            if (!made.ok()) {
+                                return made.status();
+                            }
+                            return std::shared_ptr<INode>(made.value());
+                        });
+                    auto compiled = compiler.compile_effect(*group, root, target_desc, target_desc,
+                                                            prepare_factory, *state.graph);
+                    if (!compiled.ok()) {
+                        return compiled.status();
+                    }
+                    root = compiled.value();
+                    continue;
+                }
                 const NodeId effect_id = node_id(scope, clip.id, "effect", effect_index);
                 const std::string effect_type_id = effect.effective_type_id();
                 const bool builtin_effect = effect_type_from_id(effect_type_id).has_value() &&
@@ -550,6 +602,58 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                         effect.active_range = active;
                     }
                     if (!active.intersect(project_range).has_value()) {
+                        continue;
+                    }
+                    if (!effect.node_group_id.empty()) {
+                        if (!state.options.registry) {
+                            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                                       "node registry is not configured");
+                        }
+                        const auto group_id = UUID128::from_string(effect.node_group_id);
+                        const NodeGroup* group =
+                            group_id.has_value() ? timeline.find_node_group(*group_id) : nullptr;
+                        if (group == nullptr) {
+                            return base::Status::errorf(base::ErrorCode::kNotFound,
+                                                        "node group not found: {}",
+                                                        effect.node_group_id);
+                        }
+                        const NodeGroupCompiler compiler(state.options.registry);
+                        RenderPrepareFactory prepare_factory(
+                            [&state, &mapper, &spec, &content_range, &effect, &target_desc](
+                                NodeId id, const std::string& type_id, std::uint32_t version,
+                                const RenderPrepareContext& context)
+                                -> base::Result<std::shared_ptr<INode>> {
+                                RenderPrepareContext prepare = context;
+                                prepare.id = id;
+                                prepare.type_id = type_id;
+                                prepare.type_version = version;
+                                prepare.clip_range = content_range;
+                                prepare.active_range = effect.active_range;
+                                prepare.output_desc = target_desc;
+                                prepare.mapper = mapper;
+                                prepare.output_spec = spec;
+                                for (const auto& [name, value] : effect.params.constants) {
+                                    prepare.params.constants[name] = value;
+                                }
+                                for (const auto& [name, track] : effect.params.tracks) {
+                                    prepare.params.tracks[name] = track;
+                                }
+                                prepare.proxy_mode = state.options.proxy_mode;
+                                prepare.media_root = state.options.media_root;
+                                auto made = make_render_node(state, id, type_id, version,
+                                                             NodeType::Effect, prepare);
+                                if (!made.ok()) {
+                                    return made.status();
+                                }
+                                return std::shared_ptr<INode>(made.value());
+                            });
+                        auto compiled =
+                            compiler.compile_effect(*group, track_root, target_desc, target_desc,
+                                                    prepare_factory, *state.graph);
+                        if (!compiled.ok()) {
+                            return compiled.status();
+                        }
+                        track_root = compiled.value();
                         continue;
                     }
                     const NodeId effect_id = node_id(scope, child->id, "effect", effect_index);
