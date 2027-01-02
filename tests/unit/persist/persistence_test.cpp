@@ -16,7 +16,7 @@ namespace rookie::nle {
 namespace {
 
 class TempDir {
-public:
+   public:
     TempDir() {
         path_ = std::filesystem::temp_directory_path() /
                 ("rookie_nle_persist_" + generate_uuid_v7().to_string());
@@ -30,12 +30,12 @@ public:
         return path_;
     }
 
-private:
+   private:
     std::filesystem::path path_;
 };
 
 class ByteWriter {
-public:
+   public:
     void u8(std::uint8_t value) {
         bytes_.push_back(value);
     }
@@ -66,12 +66,12 @@ public:
         return std::move(bytes_);
     }
 
-private:
+   private:
     std::vector<std::uint8_t> bytes_{};
 };
 
 std::vector<std::uint8_t> make_timeline_bytes(std::uint32_t version,
-                                             std::vector<std::uint8_t> payload) {
+                                              std::vector<std::uint8_t> payload) {
     ByteWriter file;
     file.u8('R');
     file.u8('N');
@@ -251,14 +251,13 @@ base::Result<std::int64_t> read_user_version(const std::filesystem::path& path) 
     const SqliteApi* api = api_result.value();
     ::sqlite3* db = nullptr;
     const std::string path_string = path.string();
-    if (api->open_v2(path_string.c_str(), &db,
-                     kOpenReadWrite | kOpenCreate | kOpenFullMutex, nullptr) != 0 ||
+    if (api->open_v2(path_string.c_str(), &db, kOpenReadWrite | kOpenCreate | kOpenFullMutex,
+                     nullptr) != 0 ||
         db == nullptr) {
         if (db != nullptr) {
             api->close(db);
         }
-        return base::Status::error(base::ErrorCode::kIoError,
-                                   "failed to open test database");
+        return base::Status::error(base::ErrorCode::kIoError, "failed to open test database");
     }
     ::sqlite3_stmt* statement = nullptr;
     std::int64_t version = -1;
@@ -458,9 +457,8 @@ TEST(TimelineSerializerTest, RoundTripsNewEffectTypes) {
     clip.source_frame_rate = Rational{30, 1};
     clip.source_range = FrameRange{0, 30};
     clip.timeline_range = FrameRange{0, 30};
-    const std::vector<EffectType> types = {
-        EffectType::Scale, EffectType::Rotate, EffectType::Grayscale,
-        EffectType::Starlight};
+    const std::vector<EffectType> types = {EffectType::Scale, EffectType::Rotate,
+                                           EffectType::Grayscale, EffectType::Starlight};
     for (const EffectType type : types) {
         Effect effect;
         effect.id = generate_uuid_v7();
@@ -517,7 +515,64 @@ TEST(TimelineSerializerTest, RoundTripsNewEffectTypes) {
     ASSERT_EQ(legacy_track.clips.size(), 1U);
     ASSERT_EQ(legacy_track.clips.front().effects.size(), 2U);
     EXPECT_EQ(legacy_track.clips.front().effects[0].type, EffectType::Brightness);
+    EXPECT_EQ(legacy_track.clips.front().effects[0].type_id, "rookie.effect.brightness");
     EXPECT_EQ(legacy_track.clips.front().effects[1].type, EffectType::Scale);
+    EXPECT_EQ(legacy_track.clips.front().effects[1].type_id, "rookie.effect.scale");
+    EXPECT_EQ(legacy_track.clips.front().effects[1].type_version, 1U);
+}
+
+TEST(TimelineSerializerTest, RoundTripsSchemaV5NodeInstanceTypesAndUnknownTypes) {
+    Timeline timeline;
+    timeline.id = generate_uuid_v7();
+    timeline.project_frame_rate = Rational{30, 1};
+    Track video;
+    video.id = generate_uuid_v7();
+    video.kind = TrackKind::Video;
+    video.name = "V1";
+    Clip clip;
+    clip.id = generate_uuid_v7();
+    clip.name = "Generic";
+    clip.source = MediaRef{};
+    clip.source_type_id = "vendor.clip.procedural";
+    clip.source_params.set("seed", std::int64_t{7});
+    clip.source_params.set("scale", 1.5F);
+    clip.source_frame_rate = Rational{30, 1};
+    clip.source_range = FrameRange{0, 60};
+    clip.timeline_range = FrameRange{0, 60};
+    Effect effect;
+    effect.id = generate_uuid_v7();
+    effect.type_id = "vendor.effect.unknown_future";
+    effect.type_version = 3;
+    effect.type = EffectType::Custom;
+    effect.params.set("strength", 0.75F);
+    clip.effects.push_back(effect);
+    Transition transition;
+    transition.id = generate_uuid_v7();
+    transition.type_id = "vendor.transition.unknown_future";
+    transition.type_version = 2;
+    transition.kind = TransKind::Custom;
+    transition.duration = 5;
+    transition.params.set("softness", 2.0F);
+    clip.transitions.push_back(transition);
+    video.clips.push_back(clip);
+    timeline.tracks.push_back(video);
+
+    const auto bytes = serialize_timeline(timeline);
+    ASSERT_TRUE(bytes.ok()) << bytes.status().message();
+    auto decoded = deserialize_timeline(bytes.value());
+    ASSERT_TRUE(decoded.ok()) << decoded.status().message();
+    const Clip& decoded_clip = decoded.value().tracks.front().clips.front();
+    EXPECT_EQ(decoded_clip.source_type_id, "vendor.clip.procedural");
+    ASSERT_EQ(decoded_clip.source_params.constants.size(), 2U);
+    ASSERT_EQ(decoded_clip.effects.size(), 1U);
+    EXPECT_EQ(decoded_clip.effects[0].type_id, "vendor.effect.unknown_future");
+    EXPECT_EQ(decoded_clip.effects[0].type_version, 3U);
+    EXPECT_FLOAT_EQ(std::get<float>(decoded_clip.effects[0].params.constants.at("strength")),
+                    0.75F);
+    ASSERT_EQ(decoded_clip.transitions.size(), 1U);
+    EXPECT_EQ(decoded_clip.transitions[0].type_id, "vendor.transition.unknown_future");
+    EXPECT_EQ(decoded_clip.transitions[0].type_version, 2U);
+    EXPECT_EQ(decoded.value(), timeline);
 }
 
 TEST(TimelineSerializerTest, RejectsNewerSchemaVersion) {
@@ -548,17 +603,21 @@ TEST(MigrationChainTest, MigratesPayloadToCurrentVersion) {
                             payload.push_back(0x04);
                             return base::Result<std::vector<std::uint8_t>>(std::move(payload));
                         }});
+    chain.add(Migration{4, 5, [](std::vector<std::uint8_t> payload) {
+                            payload.push_back(0x05);
+                            return base::Result<std::vector<std::uint8_t>>(std::move(payload));
+                        }});
     auto migrated = chain.migrate(0, {0xAA});
     ASSERT_TRUE(migrated.ok());
-    EXPECT_EQ(migrated.value(), (std::vector<std::uint8_t>{0xAA, 0x01, 0x02, 0x03, 0x04}));
+    EXPECT_EQ(migrated.value(), (std::vector<std::uint8_t>{0xAA, 0x01, 0x02, 0x03, 0x04, 0x05}));
     EXPECT_EQ(chain.current_version(), kCurrentTimelineSchemaVersion);
-    EXPECT_EQ(chain.current_version(), 4);
+    EXPECT_EQ(chain.current_version(), 5);
 
-    auto current = chain.migrate(4, {0xAA});
+    auto current = chain.migrate(5, {0xAA});
     ASSERT_TRUE(current.ok());
     EXPECT_EQ(current.value(), (std::vector<std::uint8_t>{0xAA}));
 
-    auto newer = chain.migrate(5, {0xAA});
+    auto newer = chain.migrate(6, {0xAA});
     EXPECT_FALSE(newer.ok());
     EXPECT_EQ(newer.status().code(), base::ErrorCode::kNotSupported);
 
@@ -628,9 +687,9 @@ TEST(SqliteStoreTest, RoundTripsMediaKeyframes) {
     EXPECT_EQ(missing.value().size(), 0U);
 }
 
-TEST(SqliteStoreTest, KeepsSqliteContainerVersionTwoForTimelineSchemaV4) {
+TEST(SqliteStoreTest, KeepsSqliteContainerVersionTwoForTimelineSchemaV5) {
     EXPECT_EQ(kCurrentDatabaseSchemaVersion, 2);
-    EXPECT_EQ(kCurrentTimelineSchemaVersion, 4);
+    EXPECT_EQ(kCurrentTimelineSchemaVersion, 5);
     TempDir directory;
     const auto db_path = directory.path() / "container.db";
     auto store_result = SqliteStore::open(db_path);

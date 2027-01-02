@@ -131,6 +131,8 @@ struct ClipSnapshot {
     TrackId track_id{};
     std::string name{};
     ClipSourceSnapshot source{};
+    std::string source_type_id{};
+    ParamSetSnapshot source_params{};
     FrameRange timeline_range{};
     FrameRange source_range{};
     Rational speed{1, 1};
@@ -541,8 +543,7 @@ struct ThumbnailResult {
 
     [[nodiscard]] bool valid() const noexcept {
         return resolution.valid() &&
-               rgba8.size() >=
-                   static_cast<std::size_t>(resolution.width) * resolution.height * 4U;
+               rgba8.size() >= static_cast<std::size_t>(resolution.width) * resolution.height * 4U;
     }
 };
 
@@ -561,8 +562,7 @@ struct ClipThumbnail {
 
     [[nodiscard]] bool valid() const noexcept {
         return resolution.valid() &&
-               rgba8.size() >=
-                   static_cast<std::size_t>(resolution.width) * resolution.height * 4U;
+               rgba8.size() >= static_cast<std::size_t>(resolution.width) * resolution.height * 4U;
     }
 };
 
@@ -671,7 +671,7 @@ struct PreviewFrame {
 };
 
 class PreviewSink {
-public:
+   public:
     virtual ~PreviewSink() = default;
     virtual void on_frame(const PreviewFrame& frame) = 0;
 };
@@ -687,7 +687,7 @@ struct AudioBuffer {
 };
 
 class AudioSink {
-public:
+   public:
     virtual ~AudioSink() = default;
     virtual base::Status submit(const AudioBuffer& buffer) = 0;
     virtual void flush() = 0;
@@ -716,8 +716,7 @@ struct EventFilter {
     std::vector<EventKind> kinds{};
 
     [[nodiscard]] bool accepts(EventKind kind) const {
-        return kinds.empty() ||
-               std::find(kinds.begin(), kinds.end(), kind) != kinds.end();
+        return kinds.empty() || std::find(kinds.begin(), kinds.end(), kind) != kinds.end();
     }
 };
 
@@ -741,7 +740,7 @@ using EventHandler = std::function<void(const Event&)>;
 using JobEventHandler = std::function<void(const JobProgressEvent&)>;
 
 class EventDispatcher {
-public:
+   public:
     virtual ~EventDispatcher() = default;
     virtual void post(std::function<void()> task) = 0;
 };

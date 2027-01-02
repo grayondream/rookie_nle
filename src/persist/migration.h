@@ -8,7 +8,7 @@
 
 namespace rookie::nle {
 
-inline constexpr int kCurrentTimelineSchemaVersion = 4;
+inline constexpr int kCurrentTimelineSchemaVersion = 5;
 inline constexpr int kCurrentDatabaseSchemaVersion = 2;
 
 struct Migration {

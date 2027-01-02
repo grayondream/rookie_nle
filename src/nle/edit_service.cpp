@@ -1,5 +1,3 @@
-#include "nle/services.h"
-
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -9,6 +7,7 @@
 #include <utility>
 
 #include "algorithm/algorithm_registry.h"
+#include "nle/services.h"
 #include "nle/session_impl.h"
 #include "plugin/builtins.h"
 #include "timeline/frame_mapping.h"
@@ -26,8 +25,7 @@ base::Status not_found(std::string message) {
 
 bool same_settings(const ProjectSettings& lhs, const ProjectSettings& rhs) {
     return lhs.name == rhs.name && lhs.frame_rate == rhs.frame_rate &&
-           lhs.resolution == rhs.resolution &&
-           lhs.audio_sample_rate == rhs.audio_sample_rate;
+           lhs.resolution == rhs.resolution && lhs.audio_sample_rate == rhs.audio_sample_rate;
 }
 
 void emit_project_changed(NleSessionImpl& session, std::string message) {
@@ -71,8 +69,7 @@ base::Status validate_param_value(const ParamDescriptor& descriptor, const Param
     if (const auto* float_value = std::get_if<float>(&value); float_value != nullptr) {
         number = static_cast<double>(*float_value);
         has_number = true;
-    } else if (const auto* int_value = std::get_if<std::int64_t>(&value);
-               int_value != nullptr) {
+    } else if (const auto* int_value = std::get_if<std::int64_t>(&value); int_value != nullptr) {
         number = static_cast<double>(*int_value);
         has_number = true;
     }
@@ -88,10 +85,10 @@ base::Status validate_param_value(const ParamDescriptor& descriptor, const Param
 }
 
 base::Result<ParamDescriptor> find_param(const std::vector<ParamDescriptor>& params,
-                                          const std::string& name) {
-    const auto iterator = std::find_if(
-        params.begin(), params.end(),
-        [&name](const ParamDescriptor& param) { return param.id == name; });
+                                         const std::string& name) {
+    const auto iterator =
+        std::find_if(params.begin(), params.end(),
+                     [&name](const ParamDescriptor& param) { return param.id == name; });
     if (iterator == params.end()) {
         return not_found("parameter is not registered: " + name);
     }
@@ -172,8 +169,7 @@ void append_track_subtree_affected(const Timeline& timeline, const TrackId& id,
 
 const Track* find_linked_audio_track(const Timeline& timeline, const TrackId& video_track_id) {
     for (const Track& candidate : timeline.tracks) {
-        if (candidate.kind == TrackKind::Audio &&
-            candidate.parent_id.has_value() &&
+        if (candidate.kind == TrackKind::Audio && candidate.parent_id.has_value() &&
             *candidate.parent_id == video_track_id &&
             candidate.link_state == TrackLinkState::Linked) {
             return &candidate;
@@ -191,8 +187,7 @@ bool same_clip_media(const Clip& lhs, const Clip& rhs) {
     if (left_media == nullptr && right_media == nullptr) {
         const NestedTimeline* left_nested = lhs.nested_source();
         const NestedTimeline* right_nested = rhs.nested_source();
-        return left_nested != nullptr && right_nested != nullptr &&
-               *left_nested == *right_nested;
+        return left_nested != nullptr && right_nested != nullptr && *left_nested == *right_nested;
     }
     return false;
 }
@@ -202,8 +197,7 @@ struct LinkedAudioMatch {
     const Track* track{nullptr};
 };
 
-LinkedAudioMatch find_matching_linked_audio_clip(const Timeline& timeline,
-                                                 const Track& video_track,
+LinkedAudioMatch find_matching_linked_audio_clip(const Timeline& timeline, const Track& video_track,
                                                  const Clip& video_clip) {
     if (video_track.kind != TrackKind::Video) {
         return {};
@@ -212,8 +206,7 @@ LinkedAudioMatch find_matching_linked_audio_clip(const Timeline& timeline,
     LinkedAudioMatch exact_range{};
     LinkedAudioMatch fallback{};
     for (const Track& candidate_track : timeline.tracks) {
-        if (candidate_track.kind != TrackKind::Audio ||
-            !candidate_track.parent_id.has_value() ||
+        if (candidate_track.kind != TrackKind::Audio || !candidate_track.parent_id.has_value() ||
             *candidate_track.parent_id != video_track.id ||
             candidate_track.link_state != TrackLinkState::Linked) {
             continue;
@@ -281,8 +274,7 @@ void append_clip_detail_ids(const Clip& clip, std::vector<UUID128>& out) {
     }
 }
 
-base::Status validate_split_clip(const Timeline& timeline, const Clip& clip,
-                                 FrameNumber frame) {
+base::Status validate_split_clip(const Timeline& timeline, const Clip& clip, FrameNumber frame) {
     if (!clip.timeline_range.contains(frame) || frame == clip.timeline_range.start) {
         return invalid("split frame must be strictly inside clip");
     }
@@ -290,8 +282,7 @@ base::Status validate_split_clip(const Timeline& timeline, const Clip& clip,
         return invalid("clip cannot be split");
     }
     const FrameNumber source_split = map_clip_frame(clip, timeline.project_frame_rate, frame);
-    if (source_split <= clip.source_range.start ||
-        source_split >= clip.source_range.end()) {
+    if (source_split <= clip.source_range.start || source_split >= clip.source_range.end()) {
         return invalid("split source boundary is outside clip source range");
     }
     return base::Status::success();
@@ -299,20 +290,34 @@ base::Status validate_split_clip(const Timeline& timeline, const Clip& clip,
 
 std::string type_code(EffectType type) {
     switch (type) {
-        case EffectType::Blur: return "blur";
-        case EffectType::Brightness: return "brightness";
-        case EffectType::Contrast: return "contrast";
-        case EffectType::Saturation: return "saturation";
-        case EffectType::Invert: return "invert";
-        case EffectType::ColorConvert: return "color_convert";
-        case EffectType::Scale: return "scale";
-        case EffectType::ModelSegmentation: return "model_segmentation";
-        case EffectType::ModelGeneric: return "model_generic";
-        case EffectType::Custom: return "custom";
-        case EffectType::Sticker: return "sticker";
-        case EffectType::Rotate: return "rotate";
-        case EffectType::Grayscale: return "grayscale";
-        case EffectType::Starlight: return "starlight";
+        case EffectType::Blur:
+            return "blur";
+        case EffectType::Brightness:
+            return "brightness";
+        case EffectType::Contrast:
+            return "contrast";
+        case EffectType::Saturation:
+            return "saturation";
+        case EffectType::Invert:
+            return "invert";
+        case EffectType::ColorConvert:
+            return "color_convert";
+        case EffectType::Scale:
+            return "scale";
+        case EffectType::ModelSegmentation:
+            return "model_segmentation";
+        case EffectType::ModelGeneric:
+            return "model_generic";
+        case EffectType::Custom:
+            return "custom";
+        case EffectType::Sticker:
+            return "sticker";
+        case EffectType::Rotate:
+            return "rotate";
+        case EffectType::Grayscale:
+            return "grayscale";
+        case EffectType::Starlight:
+            return "starlight";
     }
     return "custom";
 }
@@ -430,19 +435,25 @@ std::vector<NodeCatalogEntry> build_node_catalog() {
     };
     const std::vector<FieldEntry> fields = {
         {"field.math", "Math", FieldDomain::Frame, {string_param("op", "Operator", "add")}},
-        {"field.map_range", "Map Range", FieldDomain::Pixel,
+        {"field.map_range",
+         "Map Range",
+         FieldDomain::Pixel,
          {float_param("in_min", "In Min", 0.0F), float_param("in_max", "In Max", 1.0F),
           float_param("out_min", "Out Min", 0.0F), float_param("out_max", "Out Max", 1.0F)}},
-        {"field.clamp", "Clamp", FieldDomain::Pixel,
+        {"field.clamp",
+         "Clamp",
+         FieldDomain::Pixel,
          {float_param("min", "Min", 0.0F), float_param("max", "Max", 1.0F)}},
-        {"field.mix", "Mix", FieldDomain::Pixel,
-         {float_param("factor", "Factor", 0.5F)}},
-        {"field.noise", "Noise", FieldDomain::Pixel,
+        {"field.mix", "Mix", FieldDomain::Pixel, {float_param("factor", "Factor", 0.5F)}},
+        {"field.noise",
+         "Noise",
+         FieldDomain::Pixel,
          {float_param("scale", "Scale", 1.0F), int_param("seed", "Seed", 0)}},
-        {"field.attribute", "Attribute", FieldDomain::Clip,
+        {"field.attribute",
+         "Attribute",
+         FieldDomain::Clip,
          {string_param("name", "Attribute", "name")}},
-        {"field.constant", "Constant", FieldDomain::Frame,
-         {float_param("value", "Value", 0.0F)}},
+        {"field.constant", "Constant", FieldDomain::Frame, {float_param("value", "Value", 0.0F)}},
     };
     for (const FieldEntry& field : fields) {
         auto& entry = add(field.type, field.label, "Field");
@@ -547,6 +558,84 @@ NodeGroup make_node_group_for_effect(const Effect& effect, const std::string& di
     return group;
 }
 
+NodeGroup make_node_group_for_descriptor(const NodeDescriptor& descriptor, const ParamSet& params,
+                                         const std::string& display_name) {
+    NodeGroup group;
+    group.id = generate_uuid_v7();
+    group.name = display_name;
+    group.asset_id = descriptor.type_id;
+    const auto catalog = build_node_catalog();
+    const auto append_node = [&catalog, &group](const std::string& type) -> std::string {
+        const NodeCatalogEntry* entry = find_catalog_entry(catalog, type);
+        if (entry == nullptr) {
+            return {};
+        }
+        GraphNode node = make_catalog_node(*entry, generate_uuid_v7());
+        const std::string id = node.id.to_string();
+        group.nodes.push_back(std::move(node));
+        return id;
+    };
+    append_node("group_input");
+    const std::string effect_node_id = append_node("effect");
+    append_node("group_output");
+    for (GraphNode& node : group.nodes) {
+        if (node.id.to_string() != effect_node_id) {
+            continue;
+        }
+        node.name = display_name;
+        std::vector<GraphParam> params_spec;
+        for (const ParamDescriptor& param : descriptor.params) {
+            GraphParam graph_param;
+            graph_param.id = param.id;
+            graph_param.label = param.label;
+            graph_param.mode = "constant";
+            graph_param.value = default_param_value(param);
+            graph_param.accepts_field = param.type == ParamValueType::Float;
+            if (graph_param.accepts_field) {
+                graph_param.domain = FieldDomain::Pixel;
+            }
+            params_spec.push_back(std::move(graph_param));
+        }
+        node.params = std::move(params_spec);
+        for (GraphParam& param : node.params) {
+            const auto iterator = params.constants.find(param.id);
+            if (iterator != params.constants.end()) {
+                param.value = iterator->second;
+            }
+        }
+    }
+    return group;
+}
+
+base::Result<NodeDescriptor> resolve_node_descriptor(const NleSessionImpl& session,
+                                                     const std::string& type_id,
+                                                     std::uint32_t version) {
+    if (session.node_registry == nullptr) {
+        return base::Status::error(base::ErrorCode::kNotFound, "node registry is not available");
+    }
+    return session.node_registry->descriptor(type_id, version == 0
+                                                          ? std::optional<std::uint32_t>{}
+                                                          : std::optional<std::uint32_t>{version});
+}
+
+base::Status populate_node_params(const NodeDescriptor& descriptor, ParamSet& params,
+                                  const std::map<std::string, ParamValue>& overrides) {
+    for (const ParamDescriptor& param : descriptor.params) {
+        params.set(param.id, param.default_value);
+    }
+    for (const auto& [name, value] : overrides) {
+        auto param = find_param(descriptor.params, name);
+        if (!param.ok()) {
+            return param.status();
+        }
+        const base::Status valid = validate_param_value(param.value(), value);
+        if (!valid.ok()) {
+            return valid;
+        }
+        params.set(name, value);
+    }
+    return base::Status::success();
+}
 
 GraphNode* find_graph_node(NodeGroup& group, const NodeId& id) {
     for (GraphNode& node : group.nodes) {
@@ -570,13 +659,12 @@ std::vector<Folder> folders_without_tracks(const std::vector<Folder>& folders,
                                            const std::vector<TrackId>& removed) {
     std::vector<Folder> result = folders;
     for (Folder& folder : result) {
-        folder.tracks.erase(
-            std::remove_if(folder.tracks.begin(), folder.tracks.end(),
-                           [&removed](const TrackId& id) {
-                               return std::find(removed.begin(), removed.end(), id) !=
-                                      removed.end();
-                           }),
-            folder.tracks.end());
+        folder.tracks.erase(std::remove_if(folder.tracks.begin(), folder.tracks.end(),
+                                           [&removed](const TrackId& id) {
+                                               return std::find(removed.begin(), removed.end(),
+                                                                id) != removed.end();
+                                           }),
+                            folder.tracks.end());
     }
     return result;
 }
@@ -593,8 +681,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 track.kind = item.kind;
                 track.layer = item.layer;
                 track.name = item.name;
-                if (item.kind == TrackKind::Effect ||
-                    item.kind == TrackKind::Algorithm) {
+                if (item.kind == TrackKind::Effect || item.kind == TrackKind::Algorithm) {
                     if (!item.parent.has_value()) {
                         return invalid("effect track requires a video parent");
                     }
@@ -620,8 +707,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     if (!descriptor.ok()) {
                         return descriptor.status();
                     }
-                    const base::Status status = apply_effect_params(
-                        descriptor.value(), effect.value().params, item.params);
+                    const base::Status status =
+                        apply_effect_params(descriptor.value(), effect.value().params, item.params);
                     if (!status.ok()) {
                         return status;
                     }
@@ -644,8 +731,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     if (parent == nullptr) {
                         return not_found("parent track not found");
                     }
-                    if (item.kind != TrackKind::Audio ||
-                        parent->kind != TrackKind::Video) {
+                    if (item.kind != TrackKind::Audio || parent->kind != TrackKind::Video) {
                         return invalid("track cannot have the requested parent");
                     }
                     track.parent_id = *item.parent;
@@ -689,19 +775,19 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     if (!track.linked_track_id.has_value()) {
                         continue;
                     }
-                    if (std::find(removed_ids.begin(), removed_ids.end(),
-                                  *track.linked_track_id) == removed_ids.end()) {
+                    if (std::find(removed_ids.begin(), removed_ids.end(), *track.linked_track_id) ==
+                        removed_ids.end()) {
                         continue;
                     }
                     out.push_back(make_set_track_parent(track.id, track.parent_id,
-                                                        TrackLinkState::None,
-                                                        std::nullopt));
+                                                        TrackLinkState::None, std::nullopt));
                     affected.push_back(track.id);
                 }
                 out.push_back(make_remove_track(item.track));
                 affected.push_back(item.track);
                 if (!timeline.folders.empty()) {
-                    std::vector<Folder> folders = folders_without_tracks(timeline.folders, removed_ids);
+                    std::vector<Folder> folders =
+                        folders_without_tracks(timeline.folders, removed_ids);
                     if (folders != timeline.folders) {
                         out.push_back(make_replace_folders(std::move(folders)));
                     }
@@ -718,19 +804,16 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                         siblings.push_back(&track);
                     }
                 }
-                std::stable_sort(siblings.begin(), siblings.end(),
-                                 [](const Track* lhs, const Track* rhs) {
-                                     return lhs->layer > rhs->layer;
-                                 });
+                std::stable_sort(
+                    siblings.begin(), siblings.end(),
+                    [](const Track* lhs, const Track* rhs) { return lhs->layer > rhs->layer; });
                 const int count = static_cast<int>(siblings.size());
                 if (item.index < 0 || item.index >= count) {
                     return invalid("track index is out of range");
                 }
                 const auto position =
                     std::find_if(siblings.begin(), siblings.end(),
-                                 [&item](const Track* track) {
-                                     return track->id == item.track;
-                                 });
+                                 [&item](const Track* track) { return track->id == item.track; });
                 if (position == siblings.end()) {
                     return not_found("track not found");
                 }
@@ -776,17 +859,16 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (track->kind != TrackKind::Audio) {
                     return invalid("detach requires an audio track");
                 }
-                if (!track->parent_id.has_value() ||
-                    track->link_state != TrackLinkState::Linked) {
+                if (!track->parent_id.has_value() || track->link_state != TrackLinkState::Linked) {
                     return invalid("audio track is not linked to a video track");
                 }
                 const Track* parent = timeline.find_track(*track->parent_id);
                 if (parent == nullptr || parent->kind != TrackKind::Video) {
                     return invalid("linked audio parent must be a video track");
                 }
-                out.push_back(make_set_track_parent(
-                    item.track, std::nullopt, TrackLinkState::Detached,
-                    std::optional<UUID128>{*track->parent_id}));
+                out.push_back(make_set_track_parent(item.track, std::nullopt,
+                                                    TrackLinkState::Detached,
+                                                    std::optional<UUID128>{*track->parent_id}));
                 append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, AttachAudioTrackCommand>) {
@@ -804,9 +886,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (video->kind != TrackKind::Video) {
                     return invalid("attach target must be a video track");
                 }
-                out.push_back(make_set_track_parent(
-                    item.track, item.video_track, TrackLinkState::Linked,
-                    std::optional<UUID128>{item.video_track}));
+                out.push_back(make_set_track_parent(item.track, item.video_track,
+                                                    TrackLinkState::Linked,
+                                                    std::optional<UUID128>{item.video_track}));
                 append_track_subtree_affected(timeline, item.track, affected);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, InsertClipCommand>) {
@@ -823,6 +905,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 bool has_audio = false;
                 if (item.nested_timeline.has_value()) {
                     clip.source = NestedTimeline{*item.nested_timeline};
+                    clip.source_type_id = "rookie.clip.nested_timeline";
                     clip.source_frame_rate = timeline.project_frame_rate;
                 } else {
                     if (item.media.is_nil()) {
@@ -835,8 +918,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     MediaRef media = asset->media;
                     media.media_id = asset->id;
                     clip.source = media;
-                    clip.source_frame_rate = asset->frame_rate.valid() &&
-                                                     asset->frame_rate.num > 0
+                    clip.source_frame_rate = asset->frame_rate.valid() && asset->frame_rate.num > 0
                                                  ? asset->frame_rate
                                                  : timeline.project_frame_rate;
                     if (!asset->display_name.empty()) {
@@ -858,9 +940,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     return invalid("clip speed is invalid");
                 }
                 clip.speed = item.speed;
-                const bool create_linked_audio =
-                    item.link_audio && track->kind == TrackKind::Video && has_audio &&
-                    !item.nested_timeline.has_value();
+                const bool create_linked_audio = item.link_audio &&
+                                                 track->kind == TrackKind::Video && has_audio &&
+                                                 !item.nested_timeline.has_value();
                 Clip audio_clip;
                 if (create_linked_audio) {
                     audio_clip.id = generate_uuid_v7();
@@ -876,8 +958,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (create_linked_audio) {
                     const Track* existing_audio = nullptr;
                     for (const Track& candidate : timeline.tracks) {
-                        if (candidate.kind == TrackKind::Audio &&
-                            candidate.parent_id.has_value() &&
+                        if (candidate.kind == TrackKind::Audio && candidate.parent_id.has_value() &&
                             *candidate.parent_id == item.track &&
                             candidate.link_state == TrackLinkState::Linked) {
                             existing_audio = &candidate;
@@ -917,9 +998,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     for (const Clip& candidate : track->clips) {
                         if (candidate.id != item.clip &&
                             candidate.timeline_range.start >= removed_end) {
-                            later.emplace_back(
-                                candidate.id,
-                                candidate.timeline_range.start - removed_duration);
+                            later.emplace_back(candidate.id,
+                                               candidate.timeline_range.start - removed_duration);
                         }
                     }
                 }
@@ -945,8 +1025,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     audio_match = find_matching_linked_audio_clip(timeline, *track, *clip);
                 }
                 if (audio_match.clip != nullptr) {
-                    const FrameNumber audio_start =
-                        audio_match.clip->timeline_range.start + delta;
+                    const FrameNumber audio_start = audio_match.clip->timeline_range.start + delta;
                     if (audio_start < 0) {
                         return invalid("move target frame is negative");
                     }
@@ -963,8 +1042,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (timeline.find_clip(item.clip) == nullptr) {
                     return not_found("clip not found");
                 }
-                out.push_back(
-                    make_trim_clip(item.clip, item.timeline_range, item.source_range));
+                out.push_back(make_trim_clip(item.clip, item.timeline_range, item.source_range));
                 affected.push_back(item.clip);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SplitClipCommand>) {
@@ -995,8 +1073,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 affected.push_back(item.clip);
                 affected.push_back(right_id);
                 if (split_audio) {
-                    out.push_back(make_split_clip_with_id(
-                        audio_match.clip->id, item.frame, audio_right_id));
+                    out.push_back(
+                        make_split_clip_with_id(audio_match.clip->id, item.frame, audio_right_id));
                     affected.push_back(audio_match.clip->id);
                     affected.push_back(audio_right_id);
                 }
@@ -1020,8 +1098,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (new_start < 0) {
                     return invalid("copy start frame is negative");
                 }
-                Clip copied = copy_clip_with_new_ids(
-                    *source_clip, new_start, item.copy_effects, item.copy_transitions);
+                Clip copied = copy_clip_with_new_ids(*source_clip, new_start, item.copy_effects,
+                                                     item.copy_transitions);
                 for (const Clip& existing : target_track->clips) {
                     if (existing.timeline_range.start < copied.timeline_range.end() &&
                         copied.timeline_range.start < existing.timeline_range.end()) {
@@ -1030,27 +1108,23 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 }
                 LinkedAudioMatch audio_match{};
                 if (item.link_audio && source_track->kind == TrackKind::Video) {
-                    audio_match = find_matching_linked_audio_clip(
-                        timeline, *source_track, *source_clip);
+                    audio_match =
+                        find_matching_linked_audio_clip(timeline, *source_track, *source_clip);
                 }
-                const bool copy_audio =
-                    audio_match.clip != nullptr && audio_match.track != nullptr;
+                const bool copy_audio = audio_match.clip != nullptr && audio_match.track != nullptr;
                 Clip audio_copy{};
                 TrackId audio_track_id{};
                 bool create_audio_track = false;
                 if (copy_audio) {
-                    audio_copy = copy_clip_with_new_ids(
-                        *audio_match.clip, new_start, item.copy_effects,
-                        item.copy_transitions);
+                    audio_copy = copy_clip_with_new_ids(*audio_match.clip, new_start,
+                                                        item.copy_effects, item.copy_transitions);
                     const Track* existing_audio_track =
                         find_linked_audio_track(timeline, target_track_id);
                     if (existing_audio_track != nullptr) {
                         audio_track_id = existing_audio_track->id;
                         for (const Clip& existing : existing_audio_track->clips) {
-                            if (existing.timeline_range.start <
-                                    audio_copy.timeline_range.end() &&
-                                audio_copy.timeline_range.start <
-                                    existing.timeline_range.end()) {
+                            if (existing.timeline_range.start < audio_copy.timeline_range.end() &&
+                                audio_copy.timeline_range.start < existing.timeline_range.end()) {
                                 return invalid("clip overlaps existing clip on track");
                             }
                         }
@@ -1083,8 +1157,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     affected.push_back(audio_clip_id);
                 }
                 affected.insert(affected.end(), detail_ids.begin(), detail_ids.end());
-                affected.insert(affected.end(), audio_detail_ids.begin(),
-                                audio_detail_ids.end());
+                affected.insert(affected.end(), audio_detail_ids.begin(), audio_detail_ids.end());
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, SetClipNameCommand>) {
                 if (timeline.find_clip(item.clip) == nullptr) {
@@ -1114,6 +1187,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 Clip replaced = *clip;
                 if (item.nested_timeline.has_value()) {
                     replaced.source = NestedTimeline{*item.nested_timeline};
+                    replaced.source_type_id = "rookie.clip.nested_timeline";
                     replaced.source_frame_rate = timeline.project_frame_rate;
                 } else {
                     if (item.media.is_nil()) {
@@ -1126,10 +1200,11 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     MediaRef media = asset->media;
                     media.media_id = asset->id;
                     replaced.source = media;
-                    replaced.source_frame_rate = asset->frame_rate.valid() &&
-                                                         asset->frame_rate.num > 0
-                                                     ? asset->frame_rate
-                                                     : timeline.project_frame_rate;
+                    replaced.source_type_id = "rookie.clip.media";
+                    replaced.source_frame_rate =
+                        asset->frame_rate.valid() && asset->frame_rate.num > 0
+                            ? asset->frame_rate
+                            : timeline.project_frame_rate;
                 }
                 replaced.source_range = item.source_range;
                 if (replaced.source_range.empty()) {
@@ -1157,7 +1232,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     return status;
                 }
                 Effect created = effect.value();
-                const NodeGroup group = make_node_group_for_effect(created, descriptor.value().name);
+                const NodeGroup group =
+                    make_node_group_for_effect(created, descriptor.value().name);
                 created.node_group_id = group.id.to_string();
                 out.push_back(make_add_effect(item.clip, created));
                 auto groups = timeline.node_groups;
@@ -1177,11 +1253,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (clip == nullptr) {
                     return not_found("clip not found");
                 }
-                const auto effect_it =
-                    std::find_if(clip->effects.begin(), clip->effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto effect_it = std::find_if(
+                    clip->effects.begin(), clip->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (effect_it == clip->effects.end()) {
                     return not_found("effect not found");
                 }
@@ -1210,11 +1284,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (clip == nullptr) {
                     return not_found("clip not found");
                 }
-                const auto effect_it =
-                    std::find_if(clip->effects.begin(), clip->effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto effect_it = std::find_if(
+                    clip->effects.begin(), clip->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (effect_it == clip->effects.end()) {
                     return not_found("effect not found");
                 }
@@ -1240,8 +1312,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     keys.push_back(Keyframe{key.frame, key.value, key.interp});
                 }
                 out.push_back(
-                    make_set_effect_keyframe(item.clip, item.effect, item.param,
-                                             std::move(keys)));
+                    make_set_effect_keyframe(item.clip, item.effect, item.param, std::move(keys)));
                 affected.push_back(item.effect);
                 affected.push_back(item.clip);
                 return base::Status::success();
@@ -1255,15 +1326,12 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (clip == nullptr) {
                     return not_found("clip not found");
                 }
-                if (item.index < 0 ||
-                    item.index >= static_cast<int>(clip->effects.size())) {
+                if (item.index < 0 || item.index >= static_cast<int>(clip->effects.size())) {
                     return invalid("effect index is out of range");
                 }
-                const auto iterator =
-                    std::find_if(clip->effects.begin(), clip->effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto iterator = std::find_if(
+                    clip->effects.begin(), clip->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (iterator == clip->effects.end()) {
                     return not_found("effect not found");
                 }
@@ -1282,11 +1350,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     return not_found("clip not found");
                 }
                 Clip replaced = *clip;
-                const auto iterator =
-                    std::find_if(replaced.effects.begin(), replaced.effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto iterator = std::find_if(
+                    replaced.effects.begin(), replaced.effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (iterator == replaced.effects.end()) {
                     return not_found("effect not found");
                 }
@@ -1315,13 +1381,14 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!descriptor.ok()) {
                     return descriptor.status();
                 }
-                const base::Status status = apply_effect_params(
-                    descriptor.value(), effect.value().params, item.params);
+                const base::Status status =
+                    apply_effect_params(descriptor.value(), effect.value().params, item.params);
                 if (!status.ok()) {
                     return status;
                 }
                 Effect created = effect.value();
-                const NodeGroup group = make_node_group_for_effect(created, descriptor.value().name);
+                const NodeGroup group =
+                    make_node_group_for_effect(created, descriptor.value().name);
                 created.node_group_id = group.id.to_string();
                 out.push_back(make_add_track_effect(item.track, created));
                 auto groups = timeline.node_groups;
@@ -1344,11 +1411,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!is_effect_track_kind(track->kind)) {
                     return invalid("track does not support effects");
                 }
-                const auto effect_it =
-                    std::find_if(track->effects.begin(), track->effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto effect_it = std::find_if(
+                    track->effects.begin(), track->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (effect_it == track->effects.end()) {
                     return not_found("effect not found");
                 }
@@ -1367,8 +1432,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!valid.ok()) {
                     return valid;
                 }
-                out.push_back(make_set_track_effect_param(item.track, item.effect, item.param,
-                                                           item.value));
+                out.push_back(
+                    make_set_track_effect_param(item.track, item.effect, item.param, item.value));
                 affected.push_back(item.effect);
                 affected.push_back(item.track);
                 return base::Status::success();
@@ -1383,11 +1448,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!is_effect_track_kind(track->kind)) {
                     return invalid("track does not support effects");
                 }
-                const auto effect_it =
-                    std::find_if(track->effects.begin(), track->effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto effect_it = std::find_if(
+                    track->effects.begin(), track->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (effect_it == track->effects.end()) {
                     return not_found("effect not found");
                 }
@@ -1399,8 +1462,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!param.ok()) {
                     return param.status();
                 }
-                if (!param.value().animatable ||
-                    param.value().type != ParamValueType::Float) {
+                if (!param.value().animatable || param.value().type != ParamValueType::Float) {
                     return invalid("effect parameter is not animatable: " + item.param);
                 }
                 std::vector<Keyframe> keys;
@@ -1413,14 +1475,14 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     }
                     keys.push_back(Keyframe{key.frame, key.value, key.interp});
                 }
-                out.push_back(make_set_track_effect_keyframe(
-                    item.track, item.effect, item.param, std::move(keys)));
+                out.push_back(make_set_track_effect_keyframe(item.track, item.effect, item.param,
+                                                             std::move(keys)));
                 affected.push_back(item.effect);
                 affected.push_back(item.track);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, RemoveTrackEffectKeyframeCommand>) {
-                out.push_back(make_remove_track_effect_keyframe(
-                    item.track, item.effect, item.param));
+                out.push_back(
+                    make_remove_track_effect_keyframe(item.track, item.effect, item.param));
                 affected.push_back(item.effect);
                 affected.push_back(item.track);
                 return base::Status::success();
@@ -1432,19 +1494,17 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!is_effect_track_kind(track->kind)) {
                     return invalid("track does not support effects");
                 }
-                const auto effect_it =
-                    std::find_if(track->effects.begin(), track->effects.end(),
-                                 [&item](const Effect& effect) {
-                                     return effect.id == item.effect;
-                                 });
+                const auto effect_it = std::find_if(
+                    track->effects.begin(), track->effects.end(),
+                    [&item](const Effect& effect) { return effect.id == item.effect; });
                 if (effect_it == track->effects.end()) {
                     return not_found("effect not found");
                 }
                 if (!item.active_range.empty() && !item.active_range.valid()) {
                     return invalid("effect active range is invalid");
                 }
-                out.push_back(make_set_track_effect_active_range(
-                    item.track, item.effect, item.active_range));
+                out.push_back(
+                    make_set_track_effect_active_range(item.track, item.effect, item.active_range));
                 affected.push_back(item.effect);
                 affected.push_back(item.track);
                 return base::Status::success();
@@ -1457,15 +1517,14 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     return invalid("transition duration is out of range");
                 }
                 const TransitionId transition_id = generate_uuid_v7();
-                auto transition = make_default_transition(item.kind, transition_id,
-                                                          item.boundary, item.duration);
+                auto transition =
+                    make_default_transition(item.kind, transition_id, item.boundary, item.duration);
                 if (!transition.ok()) {
                     return transition.status();
                 }
                 auto descriptor = transition_descriptor(item.kind);
                 const base::Status status =
-                    apply_effect_params(descriptor.value(), transition.value().params,
-                                        item.params);
+                    apply_effect_params(descriptor.value(), transition.value().params, item.params);
                 if (!status.ok()) {
                     return status;
                 }
@@ -1503,9 +1562,125 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 if (!valid.ok()) {
                     return valid;
                 }
-                out.push_back(make_set_transition_param(item.clip, item.transition, item.param,
-                                                        item.value));
+                out.push_back(
+                    make_set_transition_param(item.clip, item.transition, item.param, item.value));
                 affected.push_back(item.transition);
+                affected.push_back(item.clip);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, AddModifierCommand>) {
+                if (timeline.find_clip(item.clip) == nullptr) {
+                    return not_found("clip not found");
+                }
+                auto descriptor = resolve_node_descriptor(session, item.type_id, item.type_version);
+                if (!descriptor.ok()) {
+                    return descriptor.status();
+                }
+                if (descriptor.value().tier != NodeTier::Render ||
+                    descriptor.value().category == "Transition") {
+                    return invalid("node type is not a modifier");
+                }
+                if (!item.active_range.empty() && !item.active_range.valid()) {
+                    return invalid("effect active range is invalid");
+                }
+                Effect created;
+                created.id = generate_uuid_v7();
+                created.type_id = descriptor.value().type_id;
+                created.type_version = descriptor.value().version;
+                const auto mapped = effect_type_from_id(created.type_id);
+                created.type = mapped.has_value() ? *mapped : EffectType::Custom;
+                created.active_range = item.active_range;
+                const base::Status params_status =
+                    populate_node_params(descriptor.value(), created.params, item.params);
+                if (!params_status.ok()) {
+                    return params_status;
+                }
+                NodeGroup group = make_node_group_for_descriptor(descriptor.value(), created.params,
+                                                                 descriptor.value().display_name);
+                created.node_group_id = group.id.to_string();
+                const EffectId effect_id = created.id;
+                out.push_back(make_add_effect(item.clip, std::move(created)));
+                auto groups = timeline.node_groups;
+                groups.push_back(std::move(group));
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(effect_id);
+                affected.push_back(item.clip);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, AddTrackModifierCommand>) {
+                const Track* track = timeline.find_track(item.track);
+                if (track == nullptr) {
+                    return not_found("track not found");
+                }
+                if (!is_effect_track_kind(track->kind)) {
+                    return invalid("track does not support effects");
+                }
+                auto descriptor = resolve_node_descriptor(session, item.type_id, item.type_version);
+                if (!descriptor.ok()) {
+                    return descriptor.status();
+                }
+                if (descriptor.value().tier != NodeTier::Render ||
+                    descriptor.value().category == "Transition") {
+                    return invalid("node type is not a modifier");
+                }
+                if (!item.active_range.empty() && !item.active_range.valid()) {
+                    return invalid("effect active range is invalid");
+                }
+                Effect created;
+                created.id = generate_uuid_v7();
+                created.type_id = descriptor.value().type_id;
+                created.type_version = descriptor.value().version;
+                const auto mapped = effect_type_from_id(created.type_id);
+                created.type = mapped.has_value() ? *mapped : EffectType::Custom;
+                if (!track_effect_type_allowed(track->kind, created.type)) {
+                    return invalid("effect type is not allowed for track kind");
+                }
+                created.active_range = item.active_range;
+                const base::Status params_status =
+                    populate_node_params(descriptor.value(), created.params, item.params);
+                if (!params_status.ok()) {
+                    return params_status;
+                }
+                NodeGroup group = make_node_group_for_descriptor(descriptor.value(), created.params,
+                                                                 descriptor.value().display_name);
+                created.node_group_id = group.id.to_string();
+                const EffectId effect_id = created.id;
+                out.push_back(make_add_track_effect(item.track, std::move(created)));
+                auto groups = timeline.node_groups;
+                groups.push_back(std::move(group));
+                out.push_back(make_replace_node_groups(std::move(groups)));
+                affected.push_back(effect_id);
+                affected.push_back(item.track);
+                return base::Status::success();
+            } else if constexpr (std::is_same_v<T, AddTransitionNodeCommand>) {
+                const Clip* clip = timeline.find_clip(item.clip);
+                if (clip == nullptr) {
+                    return not_found("clip not found");
+                }
+                if (item.duration < 0 || item.duration > clip->timeline_range.duration) {
+                    return invalid("transition duration is out of range");
+                }
+                auto descriptor = resolve_node_descriptor(session, item.type_id, item.type_version);
+                if (!descriptor.ok()) {
+                    return descriptor.status();
+                }
+                if (descriptor.value().category != "Transition") {
+                    return invalid("node type is not a transition");
+                }
+                Transition transition;
+                transition.id = generate_uuid_v7();
+                transition.boundary = item.boundary;
+                transition.type_id = descriptor.value().type_id;
+                transition.type_version = descriptor.value().version;
+                const auto mapped = transition_kind_from_id(transition.type_id);
+                transition.kind = mapped.has_value() ? *mapped : TransKind::Custom;
+                transition.duration = item.duration;
+                const base::Status params_status =
+                    populate_node_params(descriptor.value(), transition.params, item.params);
+                if (!params_status.ok()) {
+                    return params_status;
+                }
+                const TransitionId transition_id = transition.id;
+                out.push_back(make_add_transition(item.clip, std::move(transition)));
+                affected.push_back(transition_id);
                 affected.push_back(item.clip);
                 return base::Status::success();
             } else if constexpr (std::is_same_v<T, CreateFolderCommand>) {
@@ -1574,15 +1749,13 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                         stack.push_back(child);
                     }
                 }
-                if (!item.cascade &&
-                    (removed_folders.size() > 1 ||
-                     !folder->tracks.empty())) {
+                if (!item.cascade && (removed_folders.size() > 1 || !folder->tracks.empty())) {
                     return invalid("folder is not empty; cascade is disabled");
                 }
                 std::vector<Folder> folders;
                 for (const Folder& candidate : timeline.folders) {
-                    if (std::find(removed_folders.begin(), removed_folders.end(),
-                                  candidate.id) != removed_folders.end()) {
+                    if (std::find(removed_folders.begin(), removed_folders.end(), candidate.id) !=
+                        removed_folders.end()) {
                         continue;
                     }
                     folders.push_back(candidate);
@@ -1615,11 +1788,11 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                     return not_found("folder not found");
                 }
                 const std::optional<FolderId> new_parent =
-                    item.new_parent.has_value() && !item.new_parent->is_nil()
-                        ? item.new_parent
-                        : std::nullopt;
+                    item.new_parent.has_value() && !item.new_parent->is_nil() ? item.new_parent
+                                                                              : std::nullopt;
                 if (new_parent.has_value()) {
-                    if (*new_parent == item.folder || timeline.find_folder(*new_parent) == nullptr) {
+                    if (*new_parent == item.folder ||
+                        timeline.find_folder(*new_parent) == nullptr) {
                         return invalid("folder move target is invalid");
                     }
                     const Folder* current = timeline.find_folder(*new_parent);
@@ -1634,10 +1807,9 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 }
                 std::vector<Folder> folders = timeline.folders;
                 for (Folder& candidate : folders) {
-                    candidate.children.erase(
-                        std::remove(candidate.children.begin(), candidate.children.end(),
-                                    item.folder),
-                        candidate.children.end());
+                    candidate.children.erase(std::remove(candidate.children.begin(),
+                                                         candidate.children.end(), item.folder),
+                                             candidate.children.end());
                 }
                 for (Folder& candidate : folders) {
                     if (candidate.id == item.folder) {
@@ -1682,8 +1854,7 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                 std::vector<Folder> folders = timeline.folders;
                 for (Folder& candidate : folders) {
                     candidate.tracks.erase(
-                        std::remove(candidate.tracks.begin(), candidate.tracks.end(),
-                                    item.track),
+                        std::remove(candidate.tracks.begin(), candidate.tracks.end(), item.track),
                         candidate.tracks.end());
                 }
                 if (target.has_value()) {
@@ -1852,19 +2023,17 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                             }
                         }
                     }
-                    group.links.erase(
-                        std::remove_if(group.links.begin(), group.links.end(),
-                                       [&item](const GraphLink& link) {
-                                           return link.from_node == item.node ||
-                                                  link.to_node == item.node;
-                                       }),
-                        group.links.end());
-                    group.nodes.erase(
-                        std::remove_if(group.nodes.begin(), group.nodes.end(),
-                                       [&item](const GraphNode& candidate) {
-                                           return candidate.id == item.node;
-                                       }),
-                        group.nodes.end());
+                    group.links.erase(std::remove_if(group.links.begin(), group.links.end(),
+                                                     [&item](const GraphLink& link) {
+                                                         return link.from_node == item.node ||
+                                                                link.to_node == item.node;
+                                                     }),
+                                      group.links.end());
+                    group.nodes.erase(std::remove_if(group.nodes.begin(), group.nodes.end(),
+                                                     [&item](const GraphNode& candidate) {
+                                                         return candidate.id == item.node;
+                                                     }),
+                                      group.nodes.end());
                     break;
                 }
                 out.push_back(make_replace_node_groups(std::move(groups)));
@@ -1924,8 +2093,8 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                                                        "socket link already exists");
                         }
                     }
-                    group.links.push_back(GraphLink{item.from, item.from_socket, item.to,
-                                                    item.to_socket, type});
+                    group.links.push_back(
+                        GraphLink{item.from, item.from_socket, item.to, item.to_socket, type});
                     found = true;
                     break;
                 }
@@ -1943,15 +2112,15 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
                         continue;
                     }
                     const auto before = group.links.size();
-                    group.links.erase(
-                        std::remove_if(group.links.begin(), group.links.end(),
-                                       [&item](const GraphLink& link) {
-                                           return link.from_node == item.from &&
-                                                  link.from_socket == item.from_socket &&
-                                                  link.to_node == item.to &&
-                                                  link.to_socket == item.to_socket;
-                                       }),
-                        group.links.end());
+                    group.links.erase(std::remove_if(group.links.begin(), group.links.end(),
+                                                     [&item](const GraphLink& link) {
+                                                         return link.from_node == item.from &&
+                                                                link.from_socket ==
+                                                                    item.from_socket &&
+                                                                link.to_node == item.to &&
+                                                                link.to_socket == item.to_socket;
+                                                     }),
+                                      group.links.end());
                     if (group.links.size() == before) {
                         return not_found("socket link not found");
                     }
@@ -2073,39 +2242,35 @@ base::Status translate_impl(const NleSessionImpl& session, const Timeline& timel
 }
 
 void prune_selection(TimelineSelection& selection, const Timeline& timeline) {
-    selection.tracks.erase(
-        std::remove_if(selection.tracks.begin(), selection.tracks.end(),
-                       [&timeline](const TrackId& id) {
-                           return timeline.find_track(id) == nullptr;
-                       }),
-        selection.tracks.end());
+    selection.tracks.erase(std::remove_if(selection.tracks.begin(), selection.tracks.end(),
+                                          [&timeline](const TrackId& id) {
+                                              return timeline.find_track(id) == nullptr;
+                                          }),
+                           selection.tracks.end());
     selection.clips.erase(
         std::remove_if(selection.clips.begin(), selection.clips.end(),
-                       [&timeline](const ClipId& id) {
-                           return timeline.find_clip(id) == nullptr;
-                       }),
+                       [&timeline](const ClipId& id) { return timeline.find_clip(id) == nullptr; }),
         selection.clips.end());
-    selection.effects.erase(
-        std::remove_if(selection.effects.begin(), selection.effects.end(),
-                       [&timeline](const EffectId& id) {
-                           bool found = false;
-                           for (const Track& track : timeline.tracks) {
-                               for (const Effect& effect : track.effects) {
-                                   if (effect.id == id) {
-                                       found = true;
-                                   }
-                               }
-                               for (const Clip& clip : track.clips) {
-                                   for (const Effect& effect : clip.effects) {
-                                       if (effect.id == id) {
-                                           found = true;
-                                       }
-                                   }
-                               }
-                           }
-                           return !found;
-                       }),
-        selection.effects.end());
+    selection.effects.erase(std::remove_if(selection.effects.begin(), selection.effects.end(),
+                                           [&timeline](const EffectId& id) {
+                                               bool found = false;
+                                               for (const Track& track : timeline.tracks) {
+                                                   for (const Effect& effect : track.effects) {
+                                                       if (effect.id == id) {
+                                                           found = true;
+                                                       }
+                                                   }
+                                                   for (const Clip& clip : track.clips) {
+                                                       for (const Effect& effect : clip.effects) {
+                                                           if (effect.id == id) {
+                                                               found = true;
+                                                           }
+                                                       }
+                                                   }
+                                               }
+                                               return !found;
+                                           }),
+                            selection.effects.end());
     selection.transitions.erase(
         std::remove_if(selection.transitions.begin(), selection.transitions.end(),
                        [&timeline](const TransitionId& id) {
@@ -2180,8 +2345,7 @@ std::vector<NodeCatalogEntry> builtin_catalog_snapshot() {
     return build_node_catalog();
 }
 
-base::Status NleSessionImpl::translate_command(const Timeline& timeline,
-                                               const EditCommand& command,
+base::Status NleSessionImpl::translate_command(const Timeline& timeline, const EditCommand& command,
                                                std::vector<PrimitiveEditCommand>& out,
                                                std::vector<UUID128>& affected) const {
     return translate_impl(*this, timeline, command, out, affected);
@@ -2202,8 +2366,8 @@ base::Result<CommandResult> EditService::submit(const EditCommand& command) {
     }
     std::vector<PrimitiveEditCommand> primitives;
     std::vector<UUID128> affected;
-    const base::Status translated = session_->translate_command(
-        session_->formal_timeline(), command, primitives, affected);
+    const base::Status translated =
+        session_->translate_command(session_->formal_timeline(), command, primitives, affected);
     if (!translated.ok()) {
         return translated;
     }
@@ -2369,11 +2533,9 @@ base::Result<CommandResult> EditService::update_preview(const EditCommand& comma
     if (!translated.ok()) {
         return translated;
     }
-    const std::string label = session_->preview_label_.empty()
-                                  ? command_label(command)
-                                  : session_->preview_label_;
-    auto candidate =
-        std::make_unique<EditSession>(session_->preview_session_->timeline());
+    const std::string label =
+        session_->preview_label_.empty() ? command_label(command) : session_->preview_label_;
+    auto candidate = std::make_unique<EditSession>(session_->preview_session_->timeline());
     candidate->begin_transaction(label);
     for (const PrimitiveEditCommand& primitive : primitives) {
         const base::Status applied = candidate->apply(primitive, label);
@@ -2382,8 +2544,8 @@ base::Result<CommandResult> EditService::update_preview(const EditCommand& comma
         }
     }
     session_->preview_session_ = std::move(candidate);
-    session_->preview_commands_.insert(session_->preview_commands_.end(),
-                                       primitives.begin(), primitives.end());
+    session_->preview_commands_.insert(session_->preview_commands_.end(), primitives.begin(),
+                                       primitives.end());
     session_->preview_affected_.insert(session_->preview_affected_.end(), affected.begin(),
                                        affected.end());
     session_->publish_preview_snapshot();
@@ -2414,8 +2576,8 @@ base::Result<CommandResult> EditService::commit_preview() {
         result.version = session_->edit_session.version();
         return result;
     }
-    const std::string label = session_->preview_label_.empty() ? "Preview Edit"
-                                                                : session_->preview_label_;
+    const std::string label =
+        session_->preview_label_.empty() ? "Preview Edit" : session_->preview_label_;
     const Timeline before_preview = session_->formal_timeline();
     session_->edit_session.begin_transaction(label);
     for (const PrimitiveEditCommand& primitive : session_->preview_commands_) {
@@ -2495,8 +2657,7 @@ base::Status EditService::undo() {
     session_->mark_changed();
     prune_selection(session_->selection_, session_->formal_timeline());
     record_commit(*session_, before_timeline, "Undo");
-    emit_timeline_changed(*session_, session_->edit_session.version(), {},
-                          "Undo");
+    emit_timeline_changed(*session_, session_->edit_session.version(), {}, "Undo");
     refresh_preview_frame(*session_);
     return base::Status::success();
 }
@@ -2522,8 +2683,7 @@ base::Status EditService::redo() {
     session_->mark_changed();
     prune_selection(session_->selection_, session_->formal_timeline());
     record_commit(*session_, before_timeline, "Redo");
-    emit_timeline_changed(*session_, session_->edit_session.version(), {},
-                          "Redo");
+    emit_timeline_changed(*session_, session_->edit_session.version(), {}, "Redo");
     refresh_preview_frame(*session_);
     return base::Status::success();
 }
@@ -2691,7 +2851,6 @@ base::Status EditService::set_selection(TimelineSelection selection) {
     return base::Status::success();
 }
 
-
 std::vector<NodeCatalogEntry> EditService::node_catalog() const {
     std::vector<NodeCatalogEntry> catalog = build_node_catalog();
     if (session_ == nullptr || session_->node_registry == nullptr) {
@@ -2741,12 +2900,10 @@ std::vector<FieldNodeDescriptor> EditService::field_catalog() const {
         FieldNodeDescriptor descriptor;
         descriptor.type = entry.type;
         descriptor.name = entry.label;
-        descriptor.domain = entry.type == "field.attribute"
-                                ? FieldDomain::Clip
-                                : entry.type == "field.math" ||
-                                          entry.type == "field.constant"
-                                      ? FieldDomain::Frame
-                                      : FieldDomain::Pixel;
+        descriptor.domain = entry.type == "field.attribute" ? FieldDomain::Clip
+                            : entry.type == "field.math" || entry.type == "field.constant"
+                                ? FieldDomain::Frame
+                                : FieldDomain::Pixel;
         descriptor.params = entry.params;
         result.push_back(std::move(descriptor));
     }

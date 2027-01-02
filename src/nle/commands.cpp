@@ -78,6 +78,12 @@ std::string command_label(const EditCommand& command) {
                 return "Remove Transition";
             } else if constexpr (std::is_same_v<T, SetTransitionParamCommand>) {
                 return "Set Transition Parameter";
+            } else if constexpr (std::is_same_v<T, AddModifierCommand>) {
+                return "Add Modifier";
+            } else if constexpr (std::is_same_v<T, AddTrackModifierCommand>) {
+                return "Add Track Modifier";
+            } else if constexpr (std::is_same_v<T, AddTransitionNodeCommand>) {
+                return "Add Transition Node";
             } else if constexpr (std::is_same_v<T, CreateFolderCommand>) {
                 return "Create Folder";
             } else if constexpr (std::is_same_v<T, RenameFolderCommand>) {

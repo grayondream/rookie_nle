@@ -295,6 +295,37 @@ struct SetTransitionParamCommand {
     bool operator==(const SetTransitionParamCommand&) const noexcept = default;
 };
 
+struct AddModifierCommand {
+    ClipId clip{};
+    std::string type_id{};
+    std::uint32_t type_version{0};
+    std::map<std::string, ParamValue> params{};
+    FrameRange active_range{};
+
+    bool operator==(const AddModifierCommand&) const noexcept = default;
+};
+
+struct AddTrackModifierCommand {
+    TrackId track{};
+    std::string type_id{};
+    std::uint32_t type_version{0};
+    std::map<std::string, ParamValue> params{};
+    FrameRange active_range{};
+
+    bool operator==(const AddTrackModifierCommand&) const noexcept = default;
+};
+
+struct AddTransitionNodeCommand {
+    ClipId clip{};
+    Boundary boundary{Boundary::Out};
+    std::string type_id{};
+    std::uint32_t type_version{0};
+    FrameNumber duration{0};
+    std::map<std::string, ParamValue> params{};
+
+    bool operator==(const AddTransitionNodeCommand&) const noexcept = default;
+};
+
 struct CreateFolderCommand {
     FolderId id{};
     std::optional<FolderId> parent{};
@@ -444,58 +475,21 @@ struct SetProjectSettingsCommand {
 };
 
 using EditCommand = std::variant<
-    AddTrackCommand,
-    RemoveTrackCommand,
-    MoveTrackCommand,
-    SetTrackEnabledCommand,
-    SetTrackLockedCommand,
-    SetTrackMutedCommand,
-    SetTrackSoloCommand,
-    RenameTrackCommand,
-    DetachAudioTrackCommand,
-    AttachAudioTrackCommand,
-    InsertClipCommand,
-    RemoveClipCommand,
-    MoveClipCommand,
-    TrimClipCommand,
-    SplitClipCommand,
-    CopyClipCommand,
-    SetClipNameCommand,
-    SetClipSpeedCommand,
-    ReplaceClipSourceCommand,
-    AddEffectCommand,
-    RemoveEffectCommand,
-    SetEffectParamCommand,
-    SetEffectKeyframeCommand,
-    RemoveEffectKeyframeCommand,
-    ReorderEffectCommand,
-    SetEffectActiveRangeCommand,
-    AddTrackEffectCommand,
-    RemoveTrackEffectCommand,
-    SetTrackEffectParamCommand,
-    SetTrackEffectKeyframeCommand,
-    RemoveTrackEffectKeyframeCommand,
-    SetTrackEffectActiveRangeCommand,
-    AddTransitionCommand,
-    RemoveTransitionCommand,
-    SetTransitionParamCommand,
-    CreateFolderCommand,
-    RenameFolderCommand,
-    RemoveFolderCommand,
-    MoveFolderCommand,
-    SetFolderExpandedCommand,
-    MoveTrackToFolderCommand,
-    SetModifierEnabledCommand,
-    CopyModifierCommand,
-    CreateNodeGroupCommand,
-    AddNodeCommand,
-    RemoveNodeCommand,
-    MoveNodeCommand,
-    ConnectSocketsCommand,
-    DisconnectSocketsCommand,
-    SetNodeParamCommand,
-    SetNodeFieldLinkCommand,
-    ClearNodeFieldLinkCommand,
+    AddTrackCommand, RemoveTrackCommand, MoveTrackCommand, SetTrackEnabledCommand,
+    SetTrackLockedCommand, SetTrackMutedCommand, SetTrackSoloCommand, RenameTrackCommand,
+    DetachAudioTrackCommand, AttachAudioTrackCommand, InsertClipCommand, RemoveClipCommand,
+    MoveClipCommand, TrimClipCommand, SplitClipCommand, CopyClipCommand, SetClipNameCommand,
+    SetClipSpeedCommand, ReplaceClipSourceCommand, AddEffectCommand, RemoveEffectCommand,
+    SetEffectParamCommand, SetEffectKeyframeCommand, RemoveEffectKeyframeCommand,
+    ReorderEffectCommand, SetEffectActiveRangeCommand, AddTrackEffectCommand,
+    RemoveTrackEffectCommand, SetTrackEffectParamCommand, SetTrackEffectKeyframeCommand,
+    RemoveTrackEffectKeyframeCommand, SetTrackEffectActiveRangeCommand, AddTransitionCommand,
+    RemoveTransitionCommand, SetTransitionParamCommand, AddModifierCommand, AddTrackModifierCommand,
+    AddTransitionNodeCommand, CreateFolderCommand, RenameFolderCommand, RemoveFolderCommand,
+    MoveFolderCommand, SetFolderExpandedCommand, MoveTrackToFolderCommand,
+    SetModifierEnabledCommand, CopyModifierCommand, CreateNodeGroupCommand, AddNodeCommand,
+    RemoveNodeCommand, MoveNodeCommand, ConnectSocketsCommand, DisconnectSocketsCommand,
+    SetNodeParamCommand, SetNodeFieldLinkCommand, ClearNodeFieldLinkCommand,
     SetProjectSettingsCommand>;
 
 [[nodiscard]] std::string command_label(const EditCommand& command);

@@ -1,10 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
-#include <map>
 #include <variant>
 #include <vector>
 
@@ -19,6 +19,8 @@ struct Clip {
     ClipId id{};
     std::string name{};
     ClipSource source{MediaRef{}};
+    std::string source_type_id{"rookie.clip.media"};
+    ParamSet source_params{};
     Rational source_frame_rate{30, 1};
     FrameRange source_range{0, 0};
     FrameRange timeline_range{0, 0};

@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 
+#include "algorithm/algorithm_registry.h"
+
 namespace rookie::nle {
 namespace {
 
@@ -15,7 +17,7 @@ constexpr std::uint32_t kMaxStringBytes = 1U << 20;
 constexpr std::uint32_t kMaxCollectionItems = 1U << 20;
 
 class Writer {
-public:
+   public:
     void u8(std::uint8_t value) {
         bytes_.push_back(value);
     }
@@ -50,12 +52,12 @@ public:
         return std::move(bytes_);
     }
 
-private:
+   private:
     std::vector<std::uint8_t> bytes_{};
 };
 
 class Reader {
-public:
+   public:
     explicit Reader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
 
     bool u8(std::uint8_t& value) {
@@ -129,7 +131,7 @@ public:
         return position_ == bytes_.size();
     }
 
-private:
+   private:
     bool ensure(std::size_t size) {
         if (!ok_ || size > bytes_.size() - position_) {
             ok_ = false;
@@ -311,8 +313,7 @@ bool read_param_set(Reader& reader, ParamSet& params) {
                 interp > static_cast<std::uint32_t>(InterpType::Bezier)) {
                 return false;
             }
-            track.keys.push_back(
-                Keyframe{time, value, static_cast<InterpType>(interp)});
+            track.keys.push_back(Keyframe{time, value, static_cast<InterpType>(interp)});
         }
         params.tracks[std::move(name)] = std::move(track);
     }
@@ -353,17 +354,15 @@ bool read_media(Reader& reader, MediaRef& media, bool has_media_id) {
     std::uint32_t format = 0;
     std::uint32_t sample_rate = 0;
     if ((has_media_id && (!reader.u64(media.media_id.hi) || !reader.u64(media.media_id.lo))) ||
-        !reader.string(media.path) || !reader.u64(media.file_size) ||
-        !reader.i64(media.mtime_ns) || !reader.u64(media.hash_prefix) ||
-        !reader.u32(stream) || !reader.u32(width) || !reader.u32(height) ||
-        !reader.u32(format) || !reader.u32(sample_rate) ||
+        !reader.string(media.path) || !reader.u64(media.file_size) || !reader.i64(media.mtime_ns) ||
+        !reader.u64(media.hash_prefix) || !reader.u32(stream) || !reader.u32(width) ||
+        !reader.u32(height) || !reader.u32(format) || !reader.u32(sample_rate) ||
         format > static_cast<std::uint32_t>(PixelFormat::Float32) ||
         !reader.boolean(media.offline)) {
         return false;
     }
     media.stream_index = static_cast<std::int32_t>(stream);
-    media.resolution = {static_cast<std::int32_t>(width),
-                        static_cast<std::int32_t>(height)};
+    media.resolution = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
     media.pixel_format = static_cast<PixelFormat>(format);
     media.sample_rate = static_cast<std::int32_t>(sample_rate);
     return true;
@@ -372,22 +371,36 @@ bool read_media(Reader& reader, MediaRef& media, bool has_media_id) {
 void write_effect(Writer& writer, const Effect& effect) {
     writer.u64(effect.id.hi);
     writer.u64(effect.id.lo);
-    writer.u32(static_cast<std::uint32_t>(effect.type));
+    writer.string(effect.type_id.empty() ? effect_type_id(effect.type) : effect.type_id);
+    writer.u32(effect.type_version);
     write_range(writer, effect.active_range);
     write_param_set(writer, effect.params);
     writer.boolean(effect.enabled);
     writer.string(effect.node_group_id);
 }
 
-bool read_effect(Reader& reader, Effect& effect, bool has_v4) {
-    std::uint32_t type = 0;
-    if (!reader.u64(effect.id.hi) || !reader.u64(effect.id.lo) ||
-        !reader.u32(type) || type > static_cast<std::uint32_t>(EffectType::Starlight) ||
-        !read_range(reader, effect.active_range) ||
-        !read_param_set(reader, effect.params)) {
+bool read_effect(Reader& reader, Effect& effect, bool has_v4, bool has_v5) {
+    if (!reader.u64(effect.id.hi) || !reader.u64(effect.id.lo)) {
         return false;
     }
-    effect.type = static_cast<EffectType>(type);
+    if (has_v5) {
+        if (!reader.string(effect.type_id) || !reader.u32(effect.type_version)) {
+            return false;
+        }
+        const auto mapped = effect_type_from_id(effect.type_id);
+        effect.type = mapped.has_value() ? *mapped : EffectType::Custom;
+    } else {
+        std::uint32_t type = 0;
+        if (!reader.u32(type) || type > static_cast<std::uint32_t>(EffectType::Starlight)) {
+            return false;
+        }
+        effect.type = static_cast<EffectType>(type);
+        effect.type_id = effect_type_id(effect.type);
+        effect.type_version = 1;
+    }
+    if (!read_range(reader, effect.active_range) || !read_param_set(reader, effect.params)) {
+        return false;
+    }
     if (has_v4) {
         if (!reader.boolean(effect.enabled) || !reader.string(effect.node_group_id)) {
             return false;
@@ -413,8 +426,7 @@ void write_graph_socket(Writer& writer, const GraphSocket& socket) {
 bool read_graph_socket(Reader& reader, GraphSocket& socket) {
     std::uint32_t type = 0;
     if (!reader.string(socket.name) || !reader.u32(type) ||
-        type > static_cast<std::uint32_t>(SocketType::Field) ||
-        !reader.boolean(socket.is_field)) {
+        type > static_cast<std::uint32_t>(SocketType::Field) || !reader.boolean(socket.is_field)) {
         return false;
     }
     socket.type = static_cast<SocketType>(type);
@@ -520,16 +532,15 @@ bool read_graph_node(Reader& reader, GraphNode& node) {
         std::uint8_t has_domain = 0;
         std::uint32_t domain = 0;
         std::int64_t field_socket = -1;
-        if (!reader.string(param.id) || !reader.string(param.label) ||
-            !reader.string(param.mode) || !read_param_value_optional(reader, param.value) ||
-            !read_optional_uuid_field(reader, param.field_node) ||
-            !reader.i64(field_socket) || !reader.u8(has_domain) || has_domain > 1) {
+        if (!reader.string(param.id) || !reader.string(param.label) || !reader.string(param.mode) ||
+            !read_param_value_optional(reader, param.value) ||
+            !read_optional_uuid_field(reader, param.field_node) || !reader.i64(field_socket) ||
+            !reader.u8(has_domain) || has_domain > 1) {
             return false;
         }
         param.field_socket = static_cast<int>(field_socket);
         if (has_domain == 1) {
-            if (!reader.u32(domain) ||
-                domain > static_cast<std::uint32_t>(FieldDomain::Event)) {
+            if (!reader.u32(domain) || domain > static_cast<std::uint32_t>(FieldDomain::Event)) {
                 return false;
             }
             param.domain = static_cast<FieldDomain>(domain);
@@ -583,6 +594,8 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
                 writer.u64(inner.hi);
                 writer.u64(inner.lo);
             }
+            writer.string(clip.source_type_id);
+            write_param_set(writer, clip.source_params);
             write_rational(writer, clip.source_frame_rate);
             write_range(writer, clip.source_range);
             write_range(writer, clip.timeline_range);
@@ -599,7 +612,9 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
                 writer.u64(transition.id.hi);
                 writer.u64(transition.id.lo);
                 writer.u32(static_cast<std::uint32_t>(transition.boundary));
-                writer.u32(static_cast<std::uint32_t>(transition.kind));
+                writer.string(transition.type_id.empty() ? transition_type_id(transition.kind)
+                                                         : transition.type_id);
+                writer.u32(transition.type_version);
                 writer.i64(transition.duration);
                 write_param_set(writer, transition.params);
             }
@@ -659,11 +674,11 @@ void write_timeline_payload(Writer& writer, const Timeline& timeline) {
     }
 }
 
-bool read_timeline_payload(Reader& reader, Timeline& timeline,
-                           std::uint32_t schema_version) {
+bool read_timeline_payload(Reader& reader, Timeline& timeline, std::uint32_t schema_version) {
     const bool has_metadata = schema_version >= 2;
     const bool has_hierarchy = schema_version >= 3;
     const bool has_v4 = schema_version >= 4;
+    const bool has_v5 = schema_version >= 5;
     if (!reader.u64(timeline.id.hi) || !reader.u64(timeline.id.lo)) {
         return false;
     }
@@ -672,13 +687,11 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
         std::uint32_t height = 0;
         std::uint32_t sample_rate = 0;
         if (!reader.string(timeline.project_name) ||
-            !read_rational(reader, timeline.project_frame_rate) ||
-            !reader.u32(width) || !reader.u32(height) ||
-            !reader.u32(sample_rate) || !reader.u64(timeline.version)) {
+            !read_rational(reader, timeline.project_frame_rate) || !reader.u32(width) ||
+            !reader.u32(height) || !reader.u32(sample_rate) || !reader.u64(timeline.version)) {
             return false;
         }
-        timeline.resolution = {static_cast<std::int32_t>(width),
-                               static_cast<std::int32_t>(height)};
+        timeline.resolution = {static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
         timeline.audio_sample_rate = static_cast<int>(sample_rate);
     } else if (!read_rational(reader, timeline.project_frame_rate) ||
                !reader.u64(timeline.version)) {
@@ -695,10 +708,10 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
         std::uint32_t clip_count = 0;
         std::int64_t layer = 0;
         if (!reader.u64(track.id.hi) || !reader.u64(track.id.lo) || !reader.u32(kind) ||
-            kind > static_cast<std::uint32_t>(TrackKind::Algorithm) ||
-            !reader.i64(layer) || !reader.boolean(track.enabled) ||
-            (has_metadata && (!reader.boolean(track.locked) ||
-                              !reader.boolean(track.muted) || !reader.boolean(track.solo))) ||
+            kind > static_cast<std::uint32_t>(TrackKind::Algorithm) || !reader.i64(layer) ||
+            !reader.boolean(track.enabled) ||
+            (has_metadata && (!reader.boolean(track.locked) || !reader.boolean(track.muted) ||
+                              !reader.boolean(track.solo))) ||
             !reader.string(track.name)) {
             return false;
         }
@@ -707,19 +720,16 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
         if (has_hierarchy) {
             std::uint32_t link_state = 0;
             std::uint32_t effect_count = 0;
-            if (!read_optional_uuid(reader, track.parent_id) ||
-                !reader.u32(link_state) ||
+            if (!read_optional_uuid(reader, track.parent_id) || !reader.u32(link_state) ||
                 link_state > static_cast<std::uint32_t>(TrackLinkState::Detached) ||
-                !read_optional_uuid(reader, track.linked_track_id) ||
-                !reader.count(effect_count)) {
+                !read_optional_uuid(reader, track.linked_track_id) || !reader.count(effect_count)) {
                 return false;
             }
             track.link_state = static_cast<TrackLinkState>(link_state);
             track.effects.reserve(effect_count);
-            for (std::uint32_t effect_index = 0; effect_index < effect_count;
-                 ++effect_index) {
+            for (std::uint32_t effect_index = 0; effect_index < effect_count; ++effect_index) {
                 Effect effect;
-                if (!read_effect(reader, effect, has_v4)) {
+                if (!read_effect(reader, effect, has_v4, has_v5)) {
                     return false;
                 }
                 track.effects.push_back(std::move(effect));
@@ -751,11 +761,19 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
             } else {
                 return false;
             }
+            if (has_v5) {
+                if (!reader.string(clip.source_type_id) ||
+                    !read_param_set(reader, clip.source_params)) {
+                    return false;
+                }
+            } else if (source_kind == 1) {
+                clip.source_type_id = "rookie.clip.nested_timeline";
+            }
             if (!read_rational(reader, clip.source_frame_rate) ||
                 !read_range(reader, clip.source_range) ||
-                !read_range(reader, clip.timeline_range) ||
-                !read_rational(reader, clip.speed) || !reader.boolean(clip.flags.offline) ||
-                !reader.boolean(clip.flags.locked) || !reader.boolean(clip.flags.baked)) {
+                !read_range(reader, clip.timeline_range) || !read_rational(reader, clip.speed) ||
+                !reader.boolean(clip.flags.offline) || !reader.boolean(clip.flags.locked) ||
+                !reader.boolean(clip.flags.baked)) {
                 return false;
             }
             std::uint32_t effect_count = 0;
@@ -763,10 +781,9 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
                 return false;
             }
             clip.effects.reserve(effect_count);
-            for (std::uint32_t effect_index = 0; effect_index < effect_count;
-                 ++effect_index) {
+            for (std::uint32_t effect_index = 0; effect_index < effect_count; ++effect_index) {
                 Effect effect;
-                if (!read_effect(reader, effect, has_v4)) {
+                if (!read_effect(reader, effect, has_v4, has_v5)) {
                     return false;
                 }
                 clip.effects.push_back(std::move(effect));
@@ -780,17 +797,32 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
                  ++transition_index) {
                 Transition transition;
                 std::uint32_t boundary = 0;
-                std::uint32_t transition_kind = 0;
                 if (!reader.u64(transition.id.hi) || !reader.u64(transition.id.lo) ||
-                    !reader.u32(boundary) || boundary > static_cast<std::uint32_t>(Boundary::Out) ||
-                    !reader.u32(transition_kind) ||
-                    transition_kind > static_cast<std::uint32_t>(TransKind::Custom) ||
-                    !reader.i64(transition.duration) ||
-                    !read_param_set(reader, transition.params)) {
+                    !reader.u32(boundary) || boundary > static_cast<std::uint32_t>(Boundary::Out)) {
                     return false;
                 }
                 transition.boundary = static_cast<Boundary>(boundary);
-                transition.kind = static_cast<TransKind>(transition_kind);
+                if (has_v5) {
+                    if (!reader.string(transition.type_id) ||
+                        !reader.u32(transition.type_version)) {
+                        return false;
+                    }
+                    const auto mapped = transition_kind_from_id(transition.type_id);
+                    transition.kind = mapped.has_value() ? *mapped : TransKind::Custom;
+                } else {
+                    std::uint32_t transition_kind = 0;
+                    if (!reader.u32(transition_kind) ||
+                        transition_kind > static_cast<std::uint32_t>(TransKind::Custom)) {
+                        return false;
+                    }
+                    transition.kind = static_cast<TransKind>(transition_kind);
+                    transition.type_id = transition_type_id(transition.kind);
+                    transition.type_version = 1;
+                }
+                if (!reader.i64(transition.duration) ||
+                    !read_param_set(reader, transition.params)) {
+                    return false;
+                }
                 clip.transitions.push_back(std::move(transition));
             }
             if (has_v4) {
@@ -886,8 +918,7 @@ bool read_timeline_payload(Reader& reader, Timeline& timeline,
                 std::uint32_t type = 0;
                 if (!reader.u64(link.from_node.hi) || !reader.u64(link.from_node.lo) ||
                     !reader.i64(from_socket) || !reader.u64(link.to_node.hi) ||
-                    !reader.u64(link.to_node.lo) || !reader.i64(to_socket) ||
-                    !reader.u32(type) ||
+                    !reader.u64(link.to_node.lo) || !reader.i64(to_socket) || !reader.u32(type) ||
                     type > static_cast<std::uint32_t>(SocketType::Field)) {
                     return false;
                 }
@@ -953,10 +984,9 @@ base::Result<Timeline> deserialize_timeline(std::span<const std::uint8_t> bytes,
                                    "timeline payload size mismatch");
     }
     if (version > static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion)) {
-        return base::Status::errorf(
-            base::ErrorCode::kNotSupported,
-            "timeline schema version {} is newer than supported version {}", version,
-            kCurrentTimelineSchemaVersion);
+        return base::Status::errorf(base::ErrorCode::kNotSupported,
+                                    "timeline schema version {} is newer than supported version {}",
+                                    version, kCurrentTimelineSchemaVersion);
     }
     std::vector<std::uint8_t> payload(bytes.begin() + 12, bytes.end());
     std::uint32_t read_version = version;
@@ -968,13 +998,12 @@ base::Result<Timeline> deserialize_timeline(std::span<const std::uint8_t> bytes,
             }
             payload = std::move(migrated).value();
             read_version = static_cast<std::uint32_t>(kCurrentTimelineSchemaVersion);
-        } else if (version >= 1 && version <= 3) {
+        } else if (version >= 1 && version <= 4) {
             read_version = version;
         } else {
-            return base::Status::errorf(
-                base::ErrorCode::kNotImplemented,
-                "timeline schema version {} requires migration to {}", version,
-                kCurrentTimelineSchemaVersion);
+            return base::Status::errorf(base::ErrorCode::kNotImplemented,
+                                        "timeline schema version {} requires migration to {}",
+                                        version, kCurrentTimelineSchemaVersion);
         }
     }
 

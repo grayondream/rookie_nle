@@ -10,24 +10,51 @@
 
 namespace rookie::nle {
 
-
 std::string effect_type_id(EffectType type) {
     const char* name = "custom";
     switch (type) {
-        case EffectType::Blur: name = "blur"; break;
-        case EffectType::Brightness: name = "brightness"; break;
-        case EffectType::Contrast: name = "contrast"; break;
-        case EffectType::Saturation: name = "saturation"; break;
-        case EffectType::Invert: name = "invert"; break;
-        case EffectType::ColorConvert: name = "color_convert"; break;
-        case EffectType::Scale: name = "scale"; break;
-        case EffectType::ModelSegmentation: name = "model_segmentation"; break;
-        case EffectType::ModelGeneric: name = "model_generic"; break;
-        case EffectType::Custom: name = "custom"; break;
-        case EffectType::Sticker: name = "sticker"; break;
-        case EffectType::Rotate: name = "rotate"; break;
-        case EffectType::Grayscale: name = "grayscale"; break;
-        case EffectType::Starlight: name = "starlight"; break;
+        case EffectType::Blur:
+            name = "blur";
+            break;
+        case EffectType::Brightness:
+            name = "brightness";
+            break;
+        case EffectType::Contrast:
+            name = "contrast";
+            break;
+        case EffectType::Saturation:
+            name = "saturation";
+            break;
+        case EffectType::Invert:
+            name = "invert";
+            break;
+        case EffectType::ColorConvert:
+            name = "color_convert";
+            break;
+        case EffectType::Scale:
+            name = "scale";
+            break;
+        case EffectType::ModelSegmentation:
+            name = "model_segmentation";
+            break;
+        case EffectType::ModelGeneric:
+            name = "model_generic";
+            break;
+        case EffectType::Custom:
+            name = "custom";
+            break;
+        case EffectType::Sticker:
+            name = "sticker";
+            break;
+        case EffectType::Rotate:
+            name = "rotate";
+            break;
+        case EffectType::Grayscale:
+            name = "grayscale";
+            break;
+        case EffectType::Starlight:
+            name = "starlight";
+            break;
     }
     return std::string("rookie.effect.") + name;
 }
@@ -35,14 +62,21 @@ std::string effect_type_id(EffectType type) {
 std::string transition_type_id(TransKind kind) {
     const char* name = "custom";
     switch (kind) {
-        case TransKind::CrossDissolve: name = "cross_dissolve"; break;
-        case TransKind::Wipe: name = "wipe"; break;
-        case TransKind::DipToBlack: name = "dip_to_black"; break;
-        case TransKind::Custom: name = "custom"; break;
+        case TransKind::CrossDissolve:
+            name = "cross_dissolve";
+            break;
+        case TransKind::Wipe:
+            name = "wipe";
+            break;
+        case TransKind::DipToBlack:
+            name = "dip_to_black";
+            break;
+        case TransKind::Custom:
+            name = "custom";
+            break;
     }
     return std::string("rookie.transition.") + name;
 }
-
 
 namespace {
 
@@ -96,8 +130,7 @@ std::vector<EffectDescriptor>& mutable_effect_catalog() {
         contrast.type = EffectType::Contrast;
         contrast.name = "Contrast";
         contrast.tags = {"color"};
-        contrast.params.push_back(
-            float_param("contrast", "Contrast", 1.0F, 0.0, 4.0, 0.01, true));
+        contrast.params.push_back(float_param("contrast", "Contrast", 1.0F, 0.0, 4.0, 0.01, true));
         result.push_back(std::move(contrast));
 
         EffectDescriptor saturation;
@@ -112,8 +145,7 @@ std::vector<EffectDescriptor>& mutable_effect_catalog() {
         invert.type = EffectType::Invert;
         invert.name = "Invert";
         invert.tags = {"color"};
-        invert.params.push_back(
-            float_param("amount", "Amount", 1.0F, 0.0, 1.0, 0.01, true));
+        invert.params.push_back(float_param("amount", "Amount", 1.0F, 0.0, 1.0, 0.01, true));
         result.push_back(std::move(invert));
 
         EffectDescriptor blur;
@@ -126,44 +158,34 @@ std::vector<EffectDescriptor>& mutable_effect_catalog() {
         scale.type = EffectType::Scale;
         scale.name = "Scale";
         scale.tags = {"transform"};
-        scale.params.push_back(
-            float_param("scale_x", "Scale X", 1.0F, 0.01, 16.0, 0.01, true));
-        scale.params.push_back(
-            float_param("scale_y", "Scale Y", 1.0F, 0.01, 16.0, 0.01, true));
-        scale.params.push_back(
-            float_param("center_x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
-        scale.params.push_back(
-            float_param("center_y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
+        scale.params.push_back(float_param("scale_x", "Scale X", 1.0F, 0.01, 16.0, 0.01, true));
+        scale.params.push_back(float_param("scale_y", "Scale Y", 1.0F, 0.01, 16.0, 0.01, true));
+        scale.params.push_back(float_param("center_x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
+        scale.params.push_back(float_param("center_y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
         result.push_back(std::move(scale));
 
         EffectDescriptor rotate;
         rotate.type = EffectType::Rotate;
         rotate.name = "Rotate";
         rotate.tags = {"transform"};
-        rotate.params.push_back(
-            float_param("angle", "Angle", 0.0F, -360.0, 360.0, 1.0, true));
-        rotate.params.push_back(
-            float_param("center_x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
-        rotate.params.push_back(
-            float_param("center_y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
+        rotate.params.push_back(float_param("angle", "Angle", 0.0F, -360.0, 360.0, 1.0, true));
+        rotate.params.push_back(float_param("center_x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
+        rotate.params.push_back(float_param("center_y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
         result.push_back(std::move(rotate));
 
         EffectDescriptor grayscale;
         grayscale.type = EffectType::Grayscale;
         grayscale.name = "Grayscale";
         grayscale.tags = {"color"};
-        grayscale.params.push_back(
-            float_param("amount", "Amount", 1.0F, 0.0, 1.0, 0.01, true));
+        grayscale.params.push_back(float_param("amount", "Amount", 1.0F, 0.0, 1.0, 0.01, true));
         result.push_back(std::move(grayscale));
 
         EffectDescriptor starlight;
         starlight.type = EffectType::Starlight;
         starlight.name = "Starlight";
         starlight.tags = {"overlay"};
-        starlight.params.push_back(
-            float_param("density", "Density", 0.12F, 0.0, 1.0, 0.01, true));
-        starlight.params.push_back(
-            float_param("size", "Size", 0.06F, 0.01, 0.5, 0.01, true));
+        starlight.params.push_back(float_param("density", "Density", 0.12F, 0.0, 1.0, 0.01, true));
+        starlight.params.push_back(float_param("size", "Size", 0.06F, 0.01, 0.5, 0.01, true));
         starlight.params.push_back(
             float_param("intensity", "Intensity", 1.2F, 0.0, 4.0, 0.01, true));
         starlight.params.push_back(
@@ -199,14 +221,10 @@ std::vector<EffectDescriptor>& mutable_effect_catalog() {
         sticker.type = EffectType::Sticker;
         sticker.name = "Sticker";
         sticker.tags = {"overlay", "compose"};
-        sticker.params.push_back(
-            float_param("x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
-        sticker.params.push_back(
-            float_param("y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
-        sticker.params.push_back(
-            float_param("scale", "Scale", 0.3F, 0.01, 1.0, 0.01, true));
-        sticker.params.push_back(
-            float_param("opacity", "Opacity", 1.0F, 0.0, 1.0, 0.01, true));
+        sticker.params.push_back(float_param("x", "Center X", 0.5F, 0.0, 1.0, 0.01, true));
+        sticker.params.push_back(float_param("y", "Center Y", 0.5F, 0.0, 1.0, 0.01, true));
+        sticker.params.push_back(float_param("scale", "Scale", 0.3F, 0.01, 1.0, 0.01, true));
+        sticker.params.push_back(float_param("opacity", "Opacity", 1.0F, 0.0, 1.0, 0.01, true));
         sticker.params.push_back(string_param("color", "Color", "#ffffff"));
         result.push_back(std::move(sticker));
         return result;
@@ -256,8 +274,7 @@ std::vector<EffectDescriptor> effect_catalog() {
         if (descriptor.type == EffectType::Sticker) {
             descriptor.available = has_sticker_renderer_backend();
             descriptor.unavailable_reason =
-                descriptor.available ? std::string{}
-                                     : "sticker renderer backend is not available";
+                descriptor.available ? std::string{} : "sticker renderer backend is not available";
         } else if (descriptor.type == EffectType::ModelSegmentation ||
                    descriptor.type == EffectType::ModelGeneric) {
             descriptor.available = false;
@@ -265,13 +282,11 @@ std::vector<EffectDescriptor> effect_catalog() {
         } else if (descriptor.type == EffectType::Custom) {
             descriptor.available = has_image_effect_backend(EffectType::Custom);
             descriptor.unavailable_reason =
-                descriptor.available ? std::string{}
-                                     : "custom effect has no registered backend";
+                descriptor.available ? std::string{} : "custom effect has no registered backend";
         } else {
             descriptor.available = has_image_effect_backend(descriptor.type);
             descriptor.unavailable_reason =
-                descriptor.available ? std::string{}
-                                     : "image effect backend is not available";
+                descriptor.available ? std::string{} : "image effect backend is not available";
         }
     }
     return catalog;
@@ -288,9 +303,9 @@ std::vector<TransitionDescriptor> transition_catalog() {
             descriptor.unavailable_reason = "custom transition has no registered backend";
         } else {
             descriptor.available = renderer_available;
-            descriptor.unavailable_reason =
-                descriptor.available ? std::string{}
-                                     : "transition renderer backend is not available";
+            descriptor.unavailable_reason = descriptor.available
+                                                ? std::string{}
+                                                : "transition renderer backend is not available";
         }
     }
     return catalog;
@@ -311,12 +326,10 @@ base::Result<TransitionDescriptor> transition_descriptor(TransKind kind) {
             return descriptor;
         }
     }
-    return base::Status::error(base::ErrorCode::kNotFound,
-                               "transition kind is not registered");
+    return base::Status::error(base::ErrorCode::kNotFound, "transition kind is not registered");
 }
 
-base::Result<Effect> make_default_effect(EffectType type, EffectId id,
-                                         FrameRange active_range) {
+base::Result<Effect> make_default_effect(EffectType type, EffectId id, FrameRange active_range) {
     auto descriptor = effect_descriptor(type);
     if (!descriptor.ok()) {
         return descriptor.status();
@@ -337,8 +350,8 @@ base::Result<Effect> make_default_effect(EffectType type, EffectId id,
     return effect;
 }
 
-base::Result<Transition> make_default_transition(TransKind kind, TransitionId id,
-                                                 Boundary boundary, FrameNumber duration) {
+base::Result<Transition> make_default_transition(TransKind kind, TransitionId id, Boundary boundary,
+                                                 FrameNumber duration) {
     auto descriptor = transition_descriptor(kind);
     if (!descriptor.ok()) {
         return descriptor.status();
@@ -358,6 +371,39 @@ base::Result<Transition> make_default_transition(TransKind kind, TransitionId id
         transition.params.set(param.id, param.default_value);
     }
     return transition;
+}
+
+std::optional<EffectType> effect_type_from_id(const std::string& type_id) {
+    constexpr EffectType kAll[] = {
+        EffectType::Blur,         EffectType::Brightness,
+        EffectType::Contrast,     EffectType::Saturation,
+        EffectType::Invert,       EffectType::ColorConvert,
+        EffectType::Scale,        EffectType::ModelSegmentation,
+        EffectType::ModelGeneric, EffectType::Custom,
+        EffectType::Sticker,      EffectType::Rotate,
+        EffectType::Grayscale,    EffectType::Starlight,
+    };
+    for (EffectType type : kAll) {
+        if (effect_type_id(type) == type_id) {
+            return type;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<TransKind> transition_kind_from_id(const std::string& type_id) {
+    constexpr TransKind kAll[] = {
+        TransKind::CrossDissolve,
+        TransKind::Wipe,
+        TransKind::DipToBlack,
+        TransKind::Custom,
+    };
+    for (TransKind kind : kAll) {
+        if (transition_type_id(kind) == type_id) {
+            return kind;
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace rookie::nle
