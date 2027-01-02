@@ -222,6 +222,7 @@ TEST(NodeGroupCompilerTest, IgnoresDanglingUnreachableNodes) {
     dangling.inputs = {GraphSocket{"In", SocketType::Media, false}};
     dangling.outputs = {GraphSocket{"Out", SocketType::Media, false}};
     group.nodes.push_back(dangling);
+    group.links.push_back(GraphLink{group.nodes[1].id, 0, dangling.id, 0, SocketType::Media});
     add_group_effect(clip, group);
     ASSERT_TRUE(timeline.add_clip(track.id, clip).ok());
     timeline.node_groups.push_back(group);

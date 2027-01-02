@@ -1,6 +1,6 @@
 #include "plugin/builtins.h"
 
-#include "algorithm/algorithm_registry.h"
+#include "plugin/builtin_descriptors.h"
 #include "plugin/node_descriptor.h"
 #include "plugin/render_builtins.h"
 #include "plugin/task_builtins.h"
@@ -35,63 +35,40 @@ std::shared_ptr<NodeRegistry> default_builtin_node_registry() {
 }
 
 void register_builtin_nodes(NodeRegistry& registry) {
-    {
+    struct ClipEntry {
+        const char* type_id;
+        const char* name;
+        ClipCompilerFactory factory;
+    };
+    const ClipEntry clip_entries[] = {
+        {"rookie.clip.media", "Media Clip", &make_media_clip_compiler},
+        {"rookie.clip.nested_timeline", "Nested Timeline Clip", &make_nested_clip_compiler},
+    };
+    for (const ClipEntry& entry : clip_entries) {
         NodeDescriptor descriptor;
-        descriptor.type_id = "rookie.clip.media";
+        descriptor.type_id = entry.type_id;
         descriptor.version = 1;
         descriptor.tier = NodeTier::Clip;
-        descriptor.display_name = "Media Clip";
+        descriptor.display_name = entry.name;
         descriptor.category = "Clip";
         descriptor.tags = {"clip"};
         descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
         (void)registry.register_descriptor(std::move(descriptor), "builtin");
-        (void)registry.register_clip_factory("rookie.clip.media", 1, &make_media_clip_compiler);
-    }
-    {
-        NodeDescriptor descriptor;
-        descriptor.type_id = "rookie.clip.nested_timeline";
-        descriptor.version = 1;
-        descriptor.tier = NodeTier::Clip;
-        descriptor.display_name = "Nested Timeline Clip";
-        descriptor.category = "Clip";
-        descriptor.tags = {"clip"};
-        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
-        (void)registry.register_descriptor(std::move(descriptor), "builtin");
-        (void)registry.register_clip_factory("rookie.clip.nested_timeline", 1,
-                                             &make_nested_clip_compiler);
+        (void)registry.register_clip_factory(entry.type_id, 1, entry.factory);
     }
     for (const NodeCatalogEntry& entry : builtin_catalog_snapshot()) {
         (void)registry.register_descriptor(descriptor_from_catalog(entry), "builtin");
     }
     for (const EffectDescriptor& effect : effect_catalog()) {
-        NodeDescriptor descriptor;
-        descriptor.type_id = effect.type_id.empty() ? effect_type_id(effect.type) : effect.type_id;
-        descriptor.version = effect.type_version;
-        descriptor.tier = NodeTier::Render;
-        descriptor.display_name = effect.name;
-        descriptor.category = "Effect";
-        descriptor.tags = effect.tags;
-        descriptor.inputs = {NodeSocketDescriptor{"In", SocketType::Media, false}};
-        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
-        descriptor.params = effect.params;
-        descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
-        (void)registry.register_descriptor(std::move(descriptor), "builtin");
+        (void)registry.register_descriptor(
+            make_effect_descriptor(effect, effect_modifier_type_id(effect), effect.tags),
+            "builtin");
     }
     for (const TransitionDescriptor& transition : transition_catalog()) {
-        NodeDescriptor descriptor;
-        descriptor.type_id =
-            transition.type_id.empty() ? transition_type_id(transition.kind) : transition.type_id;
-        descriptor.version = transition.type_version;
-        descriptor.tier = NodeTier::Render;
-        descriptor.display_name = transition.name;
-        descriptor.category = "Transition";
-        descriptor.tags = transition.tags;
-        descriptor.inputs = {NodeSocketDescriptor{"Previous", SocketType::Media, false},
-                             NodeSocketDescriptor{"Next", SocketType::Media, false}};
-        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
-        descriptor.params = transition.params;
-        descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
-        (void)registry.register_descriptor(std::move(descriptor), "builtin");
+        (void)registry.register_descriptor(
+            make_transition_descriptor(transition, transition_modifier_type_id(transition),
+                                       transition.tags),
+            "builtin");
     }
     register_builtin_render_nodes(registry);
     register_builtin_tasks(registry);

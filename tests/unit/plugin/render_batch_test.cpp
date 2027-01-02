@@ -10,6 +10,7 @@
 #include "media/video_encoder.h"
 #include "nle/commands.h"
 #include "nle/nle.h"
+#include "plugin/plugin_render_node.h"
 
 namespace rookie::nle {
 namespace {
@@ -181,6 +182,35 @@ TEST(RenderBatchTest, PrepareOnceAndBatchRange) {
     dlclose(handle);
     std::error_code error;
     std::filesystem::remove_all(video_dir, error);
+}
+
+TEST(RenderBatchTest, StatelessRenderNodeUsesNullHandle) {
+    RookieRenderOpsC ops{};
+    ops.create = nullptr;
+    ops.prepare = [](void* handle, const char* type_id, std::uint32_t) -> std::int32_t {
+        return handle == nullptr && type_id != nullptr ? 0 : 1;
+    };
+    ops.render_batch = [](void* handle, RookieRenderBatchC* batch) -> std::int32_t {
+        if (handle != nullptr || batch == nullptr || batch->output_count != 1 ||
+            batch->outputs == nullptr || batch->outputs[0] == nullptr ||
+            batch->outputs[0][0].data == nullptr) {
+            return 1;
+        }
+        batch->outputs[0][0].data[0] = 0x5A;
+        return 0;
+    };
+    PluginRenderNode node("test.render.stateless", 1, ops);
+    RenderPrepareContext prepare_context;
+    prepare_context.output_desc =
+        PortDesc{MediaType::Video, PixelFormat::RGBA8Unorm, {2, 2}, Timebase{Rational{30, 1}}};
+    ASSERT_TRUE(node.prepare(prepare_context).ok());
+    RenderBatchContext batch;
+    batch.range = FrameRange{0, 1};
+    batch.outputs.resize(1);
+    const base::Status rendered = node.render_batch(batch);
+    ASSERT_TRUE(rendered.ok()) << rendered.message();
+    ASSERT_EQ(batch.outputs[0].size(), 1U);
+    EXPECT_EQ(batch.outputs[0][0].bytes.front(), 0x5A);
 }
 
 TEST(RenderBatchTest, PlanHasRenderStages) {

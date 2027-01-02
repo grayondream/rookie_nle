@@ -6,33 +6,27 @@
 #include <utility>
 #include <vector>
 
-#include "algorithm/algorithm_registry.h"
 #include "algorithm/compositor.h"
 #include "core/signature.h"
 #include "graph/composite_node.h"
 #include "graph/effect_node.h"
 #include "graph/node_utils.h"
 #include "graph/sticker_node.h"
+#include "plugin/builtin_descriptors.h"
 #include "plugin/node_registry.h"
 #include "timeline/effect.h"
 
 namespace rookie::nle {
 namespace {
 
-std::string render_effect_id(const std::string& type_id) {
-    constexpr std::string_view prefix = "rookie.effect.";
-    if (type_id.starts_with(prefix)) {
-        return "rookie.render.effect." + type_id.substr(prefix.size());
+std::string render_role_id(const std::string& type_id) {
+    constexpr std::string_view builtin_prefix = "rookie.";
+    const bool is_effect = type_id.starts_with("rookie.effect.");
+    const bool is_transition = type_id.starts_with("rookie.transition.");
+    if (!type_id.starts_with(builtin_prefix) || (!is_effect && !is_transition)) {
+        return type_id;
     }
-    return type_id;
-}
-
-std::string render_transition_id(const std::string& type_id) {
-    constexpr std::string_view prefix = "rookie.transition.";
-    if (type_id.starts_with(prefix)) {
-        return "rookie.render.transition." + type_id.substr(prefix.size());
-    }
-    return type_id;
+    return "rookie.render." + type_id.substr(builtin_prefix.size());
 }
 
 std::int64_t int_param(const ParamSet& params, const std::string& name, std::int64_t fallback = 0) {
@@ -61,6 +55,24 @@ FrameContext make_legacy_context(RenderBatchContext& batch, FrameNumber frame) {
     return context;
 }
 
+bool batch_cancelled(const RenderBatchContext& batch) {
+    return batch.cancelled && batch.cancelled();
+}
+
+void ensure_single_output(RenderBatchContext& batch, std::size_t frames) {
+    if (batch.outputs.empty()) {
+        batch.outputs.resize(1);
+    }
+    batch.outputs[0].resize(frames);
+}
+
+const FrameData* input_at(const RenderBatchContext& batch, std::size_t port, std::size_t offset) {
+    if (port >= batch.inputs.size() || offset >= batch.inputs[port].size()) {
+        return nullptr;
+    }
+    return &batch.inputs[port][offset];
+}
+
 class LegacyNodeRenderNode final : public RenderNode {
    public:
     explicit LegacyNodeRenderNode(std::shared_ptr<INode> node) : node_(std::move(node)) {
@@ -83,24 +95,19 @@ class LegacyNodeRenderNode final : public RenderNode {
             return base::Status::error(base::ErrorCode::kInternal, "legacy render node is missing");
         }
         const std::size_t frames = static_cast<std::size_t>(context.range.duration);
-        if (context.outputs.empty()) {
-            context.outputs.resize(1);
-        }
-        context.outputs[0].resize(frames);
+        ensure_single_output(context, frames);
         for (std::size_t offset = 0; offset < frames; ++offset) {
-            if (context.cancelled && context.cancelled()) {
+            if (batch_cancelled(context)) {
                 return base::Status::error(base::ErrorCode::kCancelled, "render batch cancelled");
             }
             FrameContext frame_context = make_legacy_context(
                 context, context.range.start + static_cast<FrameNumber>(offset));
             for (std::size_t port = 0; port < input_slots_.size(); ++port) {
                 const ResourceSlot& slot = input_slots_[port];
-                if (port < context.inputs.size()) {
-                    if (offset < context.inputs[port].size()) {
-                        frame_context.slots[slot] = context.inputs[port][offset];
-                    } else if (!context.inputs[port].empty()) {
-                        frame_context.slots[slot] = context.inputs[port].front();
-                    }
+                if (const FrameData* input = input_at(context, port, offset); input != nullptr) {
+                    frame_context.slots[slot] = *input;
+                } else if (port < context.inputs.size() && !context.inputs[port].empty()) {
+                    frame_context.slots[slot] = context.inputs[port].front();
                 }
                 const base::Status bound = node_->bind_input(static_cast<int>(port), slot);
                 if (!bound.ok()) {
@@ -148,10 +155,7 @@ class TransitionRenderNode final : public RenderNode {
 
     base::Status render_batch(RenderBatchContext& context) override {
         const std::size_t frames = static_cast<std::size_t>(context.range.duration);
-        if (context.outputs.empty()) {
-            context.outputs.resize(1);
-        }
-        context.outputs[0].resize(frames);
+        ensure_single_output(context, frames);
         if (!renderer_.has_value()) {
             auto created = TransitionRenderer::create(AlgorithmBackendKind::Auto);
             if (!created.ok()) {
@@ -160,31 +164,20 @@ class TransitionRenderNode final : public RenderNode {
             renderer_.emplace(std::move(created).value());
         }
         for (std::size_t offset = 0; offset < frames; ++offset) {
-            if (context.cancelled && context.cancelled()) {
+            if (batch_cancelled(context)) {
                 return base::Status::error(base::ErrorCode::kCancelled, "render batch cancelled");
             }
             const FrameNumber frame = context.range.start + static_cast<FrameNumber>(offset);
             const FrameNumber local_frame = mapper_.map(frame);
             const FrameRange mix_range{mix_start_, mix_duration_};
+            const FrameData* previous = input_at(context, 0, offset);
+            const FrameData* next = input_at(context, 1, offset);
             if (!mix_range.contains(local_frame)) {
-                const FrameData* passthrough = nullptr;
-                if (context.inputs.size() > 0 && offset < context.inputs[0].size()) {
-                    passthrough = &context.inputs[0][offset];
-                } else if (context.inputs.size() > 1 && offset < context.inputs[1].size()) {
-                    passthrough = &context.inputs[1][offset];
-                }
+                const FrameData* passthrough = previous != nullptr ? previous : next;
                 if (passthrough != nullptr) {
                     context.outputs[0][offset] = *passthrough;
                 }
                 continue;
-            }
-            const FrameData* previous = nullptr;
-            const FrameData* next = nullptr;
-            if (context.inputs.size() > 0 && offset < context.inputs[0].size()) {
-                previous = &context.inputs[0][offset];
-            }
-            if (context.inputs.size() > 1 && offset < context.inputs[1].size()) {
-                next = &context.inputs[1][offset];
             }
             if (previous == nullptr && next == nullptr) {
                 continue;
@@ -291,22 +284,13 @@ void register_builtin_render_nodes(NodeRegistry& registry) {
                              {NodeSocketDescriptor{"In", SocketType::Media, false}}, {}, {"sink"});
 
     for (const EffectDescriptor& effect : effect_catalog()) {
-        const std::string modifier_id =
-            effect.type_id.empty() ? effect_type_id(effect.type) : effect.type_id;
-        const std::string type_id = render_effect_id(modifier_id);
-        NodeDescriptor descriptor;
-        descriptor.type_id = type_id;
-        descriptor.version = effect.type_version;
-        descriptor.tier = NodeTier::Render;
-        descriptor.display_name = effect.name;
-        descriptor.category = "Effect";
-        descriptor.tags = effect.tags;
-        descriptor.tags.push_back("effect");
-        descriptor.inputs = {NodeSocketDescriptor{"In", SocketType::Media, false}};
-        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
-        descriptor.params = effect.params;
-        descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
-        if (!registry.register_descriptor(descriptor, "builtin").ok()) {
+        const std::string type_id = render_role_id(effect_modifier_type_id(effect));
+        std::vector<std::string> tags = effect.tags;
+        tags.push_back("effect");
+        if (!registry
+                 .register_descriptor(make_effect_descriptor(effect, type_id, std::move(tags)),
+                                      "builtin")
+                 .ok()) {
             continue;
         }
         const EffectType kind = effect.type;
@@ -338,23 +322,13 @@ void register_builtin_render_nodes(NodeRegistry& registry) {
     }
 
     for (const TransitionDescriptor& transition : transition_catalog()) {
-        const std::string base_id =
-            transition.type_id.empty() ? transition_type_id(transition.kind) : transition.type_id;
-        const std::string type_id = render_transition_id(base_id);
-        NodeDescriptor descriptor;
-        descriptor.type_id = type_id;
-        descriptor.version = transition.type_version;
-        descriptor.tier = NodeTier::Render;
-        descriptor.display_name = transition.name;
-        descriptor.category = "Transition";
-        descriptor.tags = transition.tags;
-        descriptor.tags.push_back("transition");
-        descriptor.inputs = {NodeSocketDescriptor{"Previous", SocketType::Media, false},
-                             NodeSocketDescriptor{"Next", SocketType::Media, false}};
-        descriptor.outputs = {NodeSocketDescriptor{"Out", SocketType::Media, false}};
-        descriptor.params = transition.params;
-        descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
-        if (!registry.register_descriptor(descriptor, "builtin").ok()) {
+        const std::string type_id = render_role_id(transition_modifier_type_id(transition));
+        std::vector<std::string> tags = transition.tags;
+        tags.push_back("transition");
+        if (!registry
+                 .register_descriptor(
+                     make_transition_descriptor(transition, type_id, std::move(tags)), "builtin")
+                 .ok()) {
             continue;
         }
         (void)registry.register_render_factory(
@@ -366,11 +340,11 @@ void register_builtin_render_nodes(NodeRegistry& registry) {
 }
 
 std::string builtin_render_effect_type_id(const std::string& modifier_id) {
-    return render_effect_id(modifier_id);
+    return render_role_id(modifier_id);
 }
 
 std::string builtin_render_transition_type_id(const std::string& transition_id) {
-    return render_transition_id(transition_id);
+    return render_role_id(transition_id);
 }
 
 }  // namespace rookie::nle

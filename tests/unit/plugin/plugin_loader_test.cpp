@@ -85,6 +85,50 @@ TEST(PluginLoaderTest, ValidatesManifestAbiVersion) {
     EXPECT_EQ(status.code(), base::ErrorCode::kNotSupported);
 }
 
+TEST(PluginLoaderTest, ValidatesManifestEntryTablesAndRequiredCallbacks) {
+    RookiePluginManifest manifest = {};
+    manifest.struct_size = sizeof(manifest);
+    manifest.abi_version = ROOKIE_PLUGIN_ABI_VERSION;
+    manifest.plugin_id = "bad.entries";
+
+    RookieRenderEntryC render{};
+    render.type_id = "bad.render";
+    render.type_version = 1;
+    manifest.render_entries = &render;
+    manifest.render_count = 1;
+    auto status = validate_plugin_manifest(manifest);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+
+    manifest.render_entries = nullptr;
+    manifest.render_count = 0;
+    RookieTaskEntryC task{};
+    task.type_id = "bad.task";
+    task.type_version = 1;
+    manifest.task_entries = &task;
+    manifest.task_count = 1;
+    status = validate_plugin_manifest(manifest);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+
+    RookieSocketDescC socket{};
+    socket.name = "In";
+    socket.type = 999;
+    RookieNodeDescC node{};
+    node.type_id = "bad.tier";
+    node.type_version = 1;
+    node.tier = 999;
+    node.inputs = &socket;
+    node.input_count = 1;
+    manifest.task_entries = nullptr;
+    manifest.task_count = 0;
+    manifest.nodes = &node;
+    manifest.node_count = 1;
+    status = validate_plugin_manifest(manifest);
+    EXPECT_FALSE(status.ok());
+    EXPECT_EQ(status.code(), base::ErrorCode::kInvalidArgument);
+}
+
 TEST(PluginLoaderTest, RejectsDuplicateTypeFromTwoPlugins) {
     const std::filesystem::path plugin = find_test_plugin();
     ASSERT_FALSE(plugin.empty());

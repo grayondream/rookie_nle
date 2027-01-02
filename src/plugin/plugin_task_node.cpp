@@ -26,16 +26,13 @@ PluginTaskNode::PluginTaskNode(std::string type_id, std::uint32_t type_version, 
 PluginTaskNode::~PluginTaskNode() {
     if (handle_ != nullptr && ops_.destroy != nullptr) {
         ops_.destroy(handle_);
+        handle_ = nullptr;
     }
 }
 
 base::Status PluginTaskNode::execute(const TaskExecutionContext& context, TaskArtifact& output) {
     if (cancelled_.load() || (context.cancelled && context.cancelled())) {
         return base::Status::error(base::ErrorCode::kCancelled, "task cancelled");
-    }
-    if (ops_.execute == nullptr) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "plugin task ops are incomplete: " + type_id_);
     }
     if (handle_ == nullptr && ops_.create != nullptr) {
         handle_ = ops_.create();

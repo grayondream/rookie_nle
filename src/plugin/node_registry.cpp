@@ -73,11 +73,15 @@ base::Status validate_descriptor(const NodeDescriptor& descriptor) {
     return base::Status::success();
 }
 
-template <typename Factory>
+base::Status accept_descriptor(const NodeDescriptor&) {
+    return base::Status::success();
+}
+
+template <typename Factory, typename Validator>
 base::Status register_tier_factory(std::map<TypeKey, Factory>& factories,
                                    const NodeRegistry& registry, const std::string& type_id,
                                    std::uint32_t version, NodeTier tier, std::string_view kind,
-                                   Factory factory) {
+                                   Factory factory, Validator validate) {
     if (type_id.empty()) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
                                    std::string(kind) + " type id is empty");
@@ -99,6 +103,10 @@ base::Status register_tier_factory(std::map<TypeKey, Factory>& factories,
             base::ErrorCode::kInvalidArgument,
             std::string("node type is not a ") + std::string(kind) + ": " + type_id);
     }
+    const base::Status valid = validate(resolved.value());
+    if (!valid.ok()) {
+        return valid;
+    }
     const TypeKey key{type_id, version};
     if (factories.contains(key)) {
         return base::Status::error(base::ErrorCode::kAlreadyExists,
@@ -112,7 +120,8 @@ template <typename Factory>
 base::Result<Factory> find_tier_factory(const std::map<TypeKey, Factory>& factories,
                                         const NodeRegistry& registry, const std::string& type_id,
                                         std::optional<std::uint32_t> version, NodeTier tier,
-                                        std::string_view kind) {
+                                        std::string_view kind,
+                                        NodeDescriptor* resolved_out = nullptr) {
     const auto resolved = registry.descriptor(type_id, version);
     if (!resolved.ok()) {
         return resolved.status();
@@ -126,6 +135,9 @@ base::Result<Factory> find_tier_factory(const std::map<TypeKey, Factory>& factor
     if (iterator == factories.end() || !iterator->second) {
         return base::Status::error(base::ErrorCode::kNotFound,
                                    std::string(kind) + " factory is not registered: " + type_id);
+    }
+    if (resolved_out != nullptr) {
+        *resolved_out = resolved.value();
     }
     return iterator->second;
 }
@@ -196,17 +208,16 @@ std::vector<NodeDescriptor> NodeRegistry::list(std::optional<NodeTier> tier) con
 
 base::Status NodeRegistry::register_clip_factory(const std::string& type_id, std::uint32_t version,
                                                  ClipCompilerFactory factory) {
-    const auto resolved = this->descriptor(type_id, version);
-    if (!resolved.ok()) {
-        return resolved.status();
-    }
-    if (!resolved.value().preview_supported || !resolved.value().export_supported) {
-        return base::Status::error(
-            base::ErrorCode::kInvalidArgument,
-            "clip factory descriptor must support preview and export: " + type_id);
-    }
-    return register_tier_factory(clip_factories_, *this, type_id, version, NodeTier::Clip, "clip",
-                                 std::move(factory));
+    return register_tier_factory(
+        clip_factories_, *this, type_id, version, NodeTier::Clip, "clip", std::move(factory),
+        [&type_id](const NodeDescriptor& descriptor) {
+            if (!descriptor.preview_supported || !descriptor.export_supported) {
+                return base::Status::error(
+                    base::ErrorCode::kInvalidArgument,
+                    "clip factory descriptor must support preview and export: " + type_id);
+            }
+            return base::Status::success();
+        });
 }
 
 base::Result<std::unique_ptr<ClipCompiler>> NodeRegistry::create_clip_compiler(
@@ -223,7 +234,7 @@ base::Status NodeRegistry::register_render_factory(const std::string& type_id,
                                                    std::uint32_t version,
                                                    RenderNodeFactory factory) {
     return register_tier_factory(render_factories_, *this, type_id, version, NodeTier::Render,
-                                 "render", std::move(factory));
+                                 "render", std::move(factory), accept_descriptor);
 }
 
 base::Result<std::unique_ptr<RenderNode>> NodeRegistry::create_render(
@@ -252,27 +263,24 @@ base::Result<std::unique_ptr<RenderNode>> NodeRegistry::create_render(
 base::Status NodeRegistry::register_task_factory(const std::string& type_id, std::uint32_t version,
                                                  TaskNodeFactory factory) {
     return register_tier_factory(task_factories_, *this, type_id, version, NodeTier::Processing,
-                                 "task", std::move(factory));
+                                 "task", std::move(factory), accept_descriptor);
 }
 
 base::Result<std::unique_ptr<TaskNode>> NodeRegistry::create_task(
     const std::string& type_id, std::optional<std::uint32_t> version) const {
-    auto factory =
-        find_tier_factory(task_factories_, *this, type_id, version, NodeTier::Processing, "task");
+    NodeDescriptor resolved_descriptor;
+    auto factory = find_tier_factory(task_factories_, *this, type_id, version, NodeTier::Processing,
+                                     "task", &resolved_descriptor);
     if (!factory.ok()) {
         return factory.status();
     }
-    const auto resolved = descriptor(type_id, version);
-    if (!resolved.ok()) {
-        return resolved.status();
-    }
     TaskInitializeContext context;
     context.id = generate_uuid_v7();
-    context.type_id = resolved.value().type_id;
-    context.version = resolved.value().version;
-    for (const ParamDescriptor& descriptor_entry : resolved.value().params) {
-        if (!descriptor_entry.id.empty()) {
-            context.params.constants[descriptor_entry.id] = descriptor_entry.default_value;
+    context.type_id = resolved_descriptor.type_id;
+    context.version = resolved_descriptor.version;
+    for (const ParamDescriptor& param : resolved_descriptor.params) {
+        if (!param.id.empty()) {
+            context.params.constants[param.id] = param.default_value;
         }
     }
     auto created = factory.value()(context);

@@ -28,7 +28,6 @@ class PluginRenderNode final : public RenderNode {
     RookieRenderOpsC ops_{};
     void* handle_{nullptr};
     RenderPrepareContext prepare_context_{};
-    std::uint64_t signature_{0};
 };
 
 }  // namespace rookie::nle

@@ -160,6 +160,18 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         }
     }
 
+    std::unordered_map<NodeId, std::optional<NodeDescriptor>, UUID128Hash> descriptors;
+    const auto descriptor_for = [&](const GraphNode& node) -> const NodeDescriptor* {
+        auto [iterator, inserted] = descriptors.try_emplace(node.id);
+        if (inserted && !is_input_node(node) && !is_output_node(node)) {
+            auto resolved = resolve_descriptor(*registry_, node, group);
+            if (resolved.ok()) {
+                iterator->second = std::move(resolved.value());
+            }
+        }
+        return iterator->second.has_value() ? &*iterator->second : nullptr;
+    };
+
     std::unordered_map<NodeId, std::vector<GraphLink>, UUID128Hash> outgoing;
     std::unordered_map<NodeId, std::vector<GraphLink>, UUID128Hash> incoming;
     for (const GraphLink& link : group.links) {
@@ -200,8 +212,8 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         }
         const GraphNode& from_node = *nodes.at(link.from_node);
         const GraphNode& to_node = *nodes.at(link.to_node);
-        auto from_desc = resolve_descriptor(*registry_, from_node, group);
-        auto to_desc = resolve_descriptor(*registry_, to_node, group);
+        const NodeDescriptor* from_desc = descriptor_for(from_node);
+        const NodeDescriptor* to_desc = descriptor_for(to_node);
         SocketType from_type = SocketType::Media;
         SocketType to_type = SocketType::Media;
         int from_count = 1;
@@ -209,9 +221,9 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         if (is_input_node(from_node)) {
             from_type =
                 !from_node.outputs.empty() ? from_node.outputs.front().type : SocketType::Media;
-        } else if (from_desc.ok()) {
-            from_count = output_count_of(from_node, from_desc.value());
-            from_type = output_socket_type(from_node, from_desc.value(), link.from_socket);
+        } else if (from_desc != nullptr) {
+            from_count = output_count_of(from_node, *from_desc);
+            from_type = output_socket_type(from_node, *from_desc, link.from_socket);
         } else if (!from_node.outputs.empty()) {
             from_count = static_cast<int>(from_node.outputs.size());
             if (link.from_socket >= 0 && link.from_socket < from_count) {
@@ -220,9 +232,9 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         }
         if (is_output_node(to_node)) {
             to_type = !to_node.inputs.empty() ? to_node.inputs.front().type : SocketType::Media;
-        } else if (to_desc.ok()) {
-            to_count = input_count_of(to_node, to_desc.value());
-            to_type = input_socket_type(to_node, to_desc.value(), link.to_socket);
+        } else if (to_desc != nullptr) {
+            to_count = input_count_of(to_node, *to_desc);
+            to_type = input_socket_type(to_node, *to_desc, link.to_socket);
         } else if (!to_node.inputs.empty()) {
             to_count = static_cast<int>(to_node.inputs.size());
             if (link.to_socket >= 0 && link.to_socket < to_count) {
@@ -269,45 +281,39 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         PortDesc desc{};
     };
     std::unordered_map<NodeId, std::vector<SlotValue>, UUID128Hash> outputs;
-    std::optional<ResourceSlot> result;
+    const auto first_input = [&](const GraphNode& node) -> base::Result<SlotValue> {
+        const auto iterator = incoming.find(node.id);
+        if (iterator == incoming.end() || iterator->second.empty()) {
+            return invalid("node is not connected: " + node.type);
+        }
+        const GraphLink& link = iterator->second.front();
+        const auto source = outputs.find(link.from_node);
+        if (source == outputs.end() || link.from_socket < 0 ||
+            link.from_socket >= static_cast<int>(source->second.size())) {
+            return invalid("node input source is missing: " + node.type);
+        }
+        return source->second[static_cast<std::size_t>(link.from_socket)];
+    };
 
     for (const NodeId& id : order) {
         const GraphNode& node = *nodes.at(id);
         if (is_input_node(node)) {
-            if (node.id != group_input->id) {
-                return invalid("node group contains duplicate group_input");
-            }
             outputs[node.id].push_back(SlotValue{input, input_desc});
             continue;
         }
         if (is_output_node(node)) {
-            const auto it = incoming.find(node.id);
-            if (it == incoming.end() || it->second.empty()) {
-                return invalid("group_output is not connected");
+            auto value = first_input(node);
+            if (!value.ok()) {
+                return value.status();
             }
-            const GraphLink& link = it->second.front();
-            const auto source = outputs.find(link.from_node);
-            if (source == outputs.end() ||
-                link.from_socket >= static_cast<int>(source->second.size())) {
-                return invalid("group_output source is missing");
-            }
-            outputs[node.id].push_back(source->second[static_cast<std::size_t>(link.from_socket)]);
-            result = source->second[static_cast<std::size_t>(link.from_socket)].slot;
-            continue;
+            return value.value().slot;
         }
         if (is_reroute_node(node)) {
-            const auto it = incoming.find(node.id);
-            if (it == incoming.end() || it->second.empty()) {
-                return invalid("reroute node is not connected");
+            auto value = first_input(node);
+            if (!value.ok()) {
+                return value.status();
             }
-            const GraphLink& link = it->second.front();
-            const auto source = outputs.find(link.from_node);
-            if (source == outputs.end() ||
-                link.from_socket >= static_cast<int>(source->second.size())) {
-                return invalid("reroute node source is missing");
-            }
-            const SlotValue value = source->second[static_cast<std::size_t>(link.from_socket)];
-            outputs[node.id] = {value};
+            outputs[node.id] = {value.value()};
             continue;
         }
         if (is_switch_node(node)) {
@@ -338,7 +344,7 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
                 return invalid("switch input port is not connected: " + std::to_string(index));
             }
             const auto source = outputs.find(selected->from_node);
-            if (source == outputs.end() ||
+            if (source == outputs.end() || selected->from_socket < 0 ||
                 selected->from_socket >= static_cast<int>(source->second.size())) {
                 return invalid("switch source is missing");
             }
@@ -346,16 +352,15 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
             continue;
         }
 
-        auto descriptor = resolve_descriptor(*registry_, node, group);
-        if (!descriptor.ok()) {
+        const NodeDescriptor* descriptor = descriptor_for(node);
+        if (descriptor == nullptr) {
             return not_found("node group references unknown node type: " +
                              (node.type == "effect" ? group.asset_id : node.type));
         }
-        if (descriptor.value().tier != NodeTier::Render) {
-            return invalid("node group node type is not a Render node: " +
-                           descriptor.value().type_id);
+        if (descriptor->tier != NodeTier::Render) {
+            return invalid("node group node type is not a Render node: " + descriptor->type_id);
         }
-        const int input_count = input_count_of(node, descriptor.value());
+        const int input_count = input_count_of(node, *descriptor);
         std::vector<SlotValue> inputs;
         inputs.reserve(static_cast<std::size_t>(std::max(0, input_count)));
         const auto incoming_it = incoming.find(node.id);
@@ -370,15 +375,15 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
                 }
             }
             if (link == nullptr) {
-                const bool field_port =
-                    port >= 0 && port < static_cast<int>(descriptor.value().inputs.size()) &&
-                    descriptor.value().inputs[static_cast<std::size_t>(port)].is_field;
+                const bool field_port = port >= 0 &&
+                                        port < static_cast<int>(descriptor->inputs.size()) &&
+                                        descriptor->inputs[static_cast<std::size_t>(port)].is_field;
                 if (field_port) {
                     inputs.push_back(SlotValue{ResourceSlot{}, input_desc});
                     continue;
                 }
                 return invalid("node group node input port is not connected: " +
-                               descriptor.value().type_id);
+                               descriptor->type_id);
             }
             const auto source = outputs.find(link->from_node);
             if (source == outputs.end() ||
@@ -389,8 +394,8 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         }
 
         const NodeId graph_node_id = derive_uuid(group.id, node.id.to_string(), 0);
-        const std::string& type_id = descriptor.value().type_id;
-        const std::uint32_t version = descriptor.value().version;
+        const std::string& type_id = descriptor->type_id;
+        const std::uint32_t version = descriptor->version;
         RenderPrepareContext prepare;
         prepare.id = graph_node_id;
         prepare.type_id = type_id;
@@ -401,7 +406,7 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         for (const SlotValue& value : inputs) {
             prepare.input_descs.push_back(value.desc);
         }
-        prepare.params = params_for(node, descriptor.value());
+        prepare.params = params_for(node, *descriptor);
         prepare.proxy_mode = ProxyMode::Original;
 
         base::Result<std::shared_ptr<INode>> created =
@@ -448,11 +453,7 @@ base::Result<ResourceSlot> NodeGroupCompiler::compile_effect(
         }
         outputs[node.id].push_back(SlotValue{ResourceSlot{graph_node_id, 0}, output_desc});
     }
-
-    if (!result.has_value()) {
-        return invalid("node group did not produce an output");
-    }
-    return *result;
+    return invalid("node group did not produce an output");
 }
 
 }  // namespace rookie::nle
