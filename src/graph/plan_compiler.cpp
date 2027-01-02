@@ -1,5 +1,7 @@
 #include "graph/plan_compiler.h"
 
+#include "graph/render_node_adapter.h"
+
 namespace rookie::nle {
 
 std::size_t PlanKeyHash::operator()(const PlanKey& key) const noexcept {
@@ -16,8 +18,7 @@ std::size_t PlanKeyHash::operator()(const PlanKey& key) const noexcept {
     return static_cast<std::size_t>(hasher.finish().hi);
 }
 
-base::Result<ExecutionPlan> PlanCompiler::compile(const Timeline& timeline,
-                                                  const FrameRange& range,
+base::Result<ExecutionPlan> PlanCompiler::compile(const Timeline& timeline, const FrameRange& range,
                                                   const OutputSpec& spec) const {
     if (!spec.valid()) {
         return base::Status::error(base::ErrorCode::kInvalidArgument, "output spec is invalid");
@@ -54,6 +55,63 @@ base::Result<ExecutionPlan> PlanCompiler::compile(const Timeline& timeline,
         }
         if (const auto lease = node->lease(); lease.has_value()) {
             plan.leases.push_back(*lease);
+        }
+    }
+
+    const auto is_render_node = [&](const std::shared_ptr<INode>& node) {
+        if (std::dynamic_pointer_cast<RenderNodeAdapter>(node) != nullptr) {
+            return true;
+        }
+        switch (node->type()) {
+            case NodeType::Effect:
+            case NodeType::Sticker:
+            case NodeType::Composite:
+            case NodeType::Convert:
+                return true;
+            default:
+                return false;
+        }
+    };
+    const auto desc_compatible = [](const PortDesc& output, const PortDesc& input) {
+        if (output.resolution.width <= 0 || output.resolution.height <= 0 ||
+            input.resolution.width <= 0 || input.resolution.height <= 0) {
+            return true;
+        }
+        return output.compatible_with(input);
+    };
+    for (const NodeId& id : plan.order) {
+        const auto node = graph->find_node(id);
+        if (node == nullptr || !is_render_node(node)) {
+            continue;
+        }
+        plan.ordered_render_nodes.push_back(id);
+        const GpuWorkDesc work = node->gpu_work();
+        const bool gpu = work.required_caps != 0;
+        const bool caps_compatible =
+            plan.render_stages.empty() ||
+            (plan.render_stages.back().gpu == gpu && plan.render_stages.back().fusible);
+        bool compatible = false;
+        if (!plan.render_stages.empty() && caps_compatible &&
+            !plan.render_stages.back().nodes.empty()) {
+            const auto previous = graph->find_node(plan.render_stages.back().nodes.back());
+            if (previous != nullptr) {
+                const GpuWorkDesc previous_work = previous->gpu_work();
+                const bool same_kind = previous_work.kind == work.kind &&
+                                       previous_work.required_caps == work.required_caps;
+                const bool same_ports =
+                    node->input_count() == 0 ||
+                    desc_compatible(previous->output_desc(0), node->input_desc(0));
+                compatible = same_kind && same_ports;
+            }
+        }
+        if (compatible) {
+            plan.render_stages.back().nodes.push_back(id);
+        } else {
+            RenderStage stage;
+            stage.gpu = gpu;
+            stage.fusible = true;
+            stage.nodes.push_back(id);
+            plan.render_stages.push_back(std::move(stage));
         }
     }
     return plan;

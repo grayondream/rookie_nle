@@ -74,6 +74,56 @@ void RenderNodeAdapter::execute(FrameContext& context) {
     }
 }
 
+base::Status RenderNodeAdapter::execute_batch(std::vector<FrameContext>& contexts) {
+    if (contexts.empty()) {
+        return base::Status::success();
+    }
+    if (render_ == nullptr) {
+        return base::Status::error(base::ErrorCode::kInternal, "render node is not prepared");
+    }
+    RenderBatchContext batch;
+    batch.range = FrameRange{contexts.front().frame, static_cast<FrameNumber>(contexts.size())};
+    batch.mode = contexts.front().mode;
+    batch.report = contexts.front().report;
+    batch.cancelled = [&contexts]() {
+        for (const FrameContext& context : contexts) {
+            if (context.cancelled) {
+                return true;
+            }
+        }
+        return false;
+    };
+    batch.inputs.resize(static_cast<std::size_t>(input_count()));
+    for (int port = 0; port < input_count(); ++port) {
+        batch.inputs[static_cast<std::size_t>(port)].reserve(contexts.size());
+        for (FrameContext& context : contexts) {
+            if (const FrameData* input = fetch_input(context, port); input != nullptr) {
+                batch.inputs[static_cast<std::size_t>(port)].push_back(*input);
+            }
+        }
+    }
+    batch.outputs.resize(1);
+    const base::Status status = render_->render_batch(batch);
+    if (!status.ok()) {
+        contexts.front().record_error(ErrorCategory::Frame, status.code(), status.message(), id_);
+        return status;
+    }
+    if (batch.outputs.empty()) {
+        return base::Status::success();
+    }
+    for (std::size_t offset = 0; offset < contexts.size(); ++offset) {
+        if (offset >= batch.outputs[0].size()) {
+            break;
+        }
+        FrameData output = std::move(batch.outputs[0][offset]);
+        if (output.desc.resolution.width <= 0 || output.desc.resolution.height <= 0) {
+            output.desc = output_desc_;
+        }
+        contexts[offset].set_output(ResourceSlot{id_, 0}, std::move(output));
+    }
+    return base::Status::success();
+}
+
 ContentSignature RenderNodeAdapter::content_signature() const {
     if (render_ == nullptr) {
         return {};

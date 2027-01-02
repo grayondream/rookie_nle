@@ -64,6 +64,42 @@ typedef struct RookieNodeDescC {
     uint8_t export_supported;
 } RookieNodeDescC;
 
+typedef struct RookieRenderFrameC {
+    uint8_t* data;
+    size_t byte_size;
+    int64_t source_frame;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pixel_format;
+    uint8_t transparent;
+} RookieRenderFrameC;
+
+typedef struct RookieRenderBatchC {
+    int64_t range_start;
+    int64_t range_duration;
+    uint32_t mode;
+    uint32_t input_count;
+    const RookieRenderFrameC* const* inputs;
+    uint32_t* input_frame_counts;
+    uint32_t output_count;
+    RookieRenderFrameC* const* outputs;
+    uint32_t* output_frame_counts;
+} RookieRenderBatchC;
+
+typedef struct RookieRenderOpsC {
+    void* (*create)(void);
+    void (*destroy)(void* handle);
+    int32_t (*prepare)(void* handle, const char* type_id, uint32_t type_version);
+    int32_t (*render_batch)(void* handle, RookieRenderBatchC* batch);
+    uint64_t (*content_signature)(const void* handle);
+} RookieRenderOpsC;
+
+typedef struct RookieRenderEntryC {
+    const char* type_id;
+    uint32_t type_version;
+    RookieRenderOpsC ops;
+} RookieRenderEntryC;
+
 typedef struct RookiePluginManifest {
     uint32_t struct_size;
     uint32_t abi_version;

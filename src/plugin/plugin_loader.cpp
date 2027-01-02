@@ -5,6 +5,8 @@
 #include <string>
 #include <utility>
 
+#include "plugin/plugin_render_node.h"
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -38,8 +40,7 @@ void close_library(void* handle) {
 
 void* lookup_symbol(void* handle, const char* name) {
 #if defined(_WIN32)
-    return reinterpret_cast<void*>(
-        GetProcAddress(reinterpret_cast<HMODULE>(handle), name));
+    return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name));
 #else
     return dlsym(handle, name);
 #endif
@@ -86,9 +87,9 @@ ParamDescriptor convert_param(const RookieParamDescC& source) {
             break;
         case ROOKIE_PARAM_STRING:
             param.type = ParamValueType::String;
-            param.default_value =
-                source.default_string != nullptr ? std::string(source.default_string)
-                                                 : std::string{};
+            param.default_value = source.default_string != nullptr
+                                      ? std::string(source.default_string)
+                                      : std::string{};
             break;
         default:
             return {};
@@ -106,28 +107,45 @@ ParamDescriptor convert_param(const RookieParamDescC& source) {
 
 SocketType convert_socket_type(std::uint32_t raw) {
     switch (raw) {
-        case 0: return SocketType::Media;
-        case 1: return SocketType::Audio;
-        case 2: return SocketType::Subtitle;
-        case 3: return SocketType::Mask;
-        case 4: return SocketType::Float;
-        case 5: return SocketType::Int;
-        case 6: return SocketType::Vector;
-        case 7: return SocketType::Color;
-        case 8: return SocketType::String;
-        case 9: return SocketType::Bool;
-        case 10: return SocketType::Field;
-        default: return SocketType::Media;
+        case 0:
+            return SocketType::Media;
+        case 1:
+            return SocketType::Audio;
+        case 2:
+            return SocketType::Subtitle;
+        case 3:
+            return SocketType::Mask;
+        case 4:
+            return SocketType::Float;
+        case 5:
+            return SocketType::Int;
+        case 6:
+            return SocketType::Vector;
+        case 7:
+            return SocketType::Color;
+        case 8:
+            return SocketType::String;
+        case 9:
+            return SocketType::Bool;
+        case 10:
+            return SocketType::Field;
+        default:
+            return SocketType::Media;
     }
 }
 
 NodeTier convert_tier(std::uint32_t raw) {
     switch (raw) {
-        case ROOKIE_NODE_TIER_CLIP: return NodeTier::Clip;
-        case ROOKIE_NODE_TIER_PROCESSING: return NodeTier::Processing;
-        case ROOKIE_NODE_TIER_RENDER: return NodeTier::Render;
-        case ROOKIE_NODE_TIER_ACTION: return NodeTier::Action;
-        default: return NodeTier::Render;
+        case ROOKIE_NODE_TIER_CLIP:
+            return NodeTier::Clip;
+        case ROOKIE_NODE_TIER_PROCESSING:
+            return NodeTier::Processing;
+        case ROOKIE_NODE_TIER_RENDER:
+            return NodeTier::Render;
+        case ROOKIE_NODE_TIER_ACTION:
+            return NodeTier::Action;
+        default:
+            return NodeTier::Render;
     }
 }
 
@@ -143,8 +161,7 @@ base::Status validate_plugin_manifest(const RookiePluginManifest& manifest) {
                                    "plugin ABI version is not supported");
     }
     if (manifest.plugin_id == nullptr || manifest.plugin_id[0] == '\0') {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "plugin id is missing");
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "plugin id is missing");
     }
     if (manifest.node_count > 0 && manifest.nodes == nullptr) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
@@ -162,13 +179,11 @@ struct PluginHost::LoadedLibrary {
     }
 };
 
-PluginHost::PluginHost(std::shared_ptr<NodeRegistry> registry)
-    : registry_(std::move(registry)) {}
+PluginHost::PluginHost(std::shared_ptr<NodeRegistry> registry) : registry_(std::move(registry)) {}
 
 PluginHost::~PluginHost() = default;
 
-base::Status PluginHost::load_directories(
-    const std::vector<std::filesystem::path>& directories) {
+base::Status PluginHost::load_directories(const std::vector<std::filesystem::path>& directories) {
     base::Status last_error = base::Status::success();
     for (const std::filesystem::path& directory : directories) {
         std::error_code error;
@@ -176,15 +191,15 @@ base::Status PluginHost::load_directories(
             !std::filesystem::is_directory(directory, error) || error) {
             diagnostics_.push_back(make_diagnostic(directory, {}, base::ErrorCode::kNotFound,
                                                    "plugin directory does not exist"));
-            last_error = base::Status::error(base::ErrorCode::kNotFound,
-                                             "plugin directory does not exist");
+            last_error =
+                base::Status::error(base::ErrorCode::kNotFound, "plugin directory does not exist");
             continue;
         }
         std::vector<std::filesystem::path> files;
         for (std::filesystem::directory_iterator iterator(
-                 directory, std::filesystem::directory_options::skip_permission_denied,
-                 error);
-             !error && iterator != std::filesystem::directory_iterator(); iterator.increment(error)) {
+                 directory, std::filesystem::directory_options::skip_permission_denied, error);
+             !error && iterator != std::filesystem::directory_iterator();
+             iterator.increment(error)) {
             if (!iterator->is_regular_file(error) || error) {
                 continue;
             }
@@ -222,19 +237,16 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
     auto abi_function = reinterpret_cast<RookiePluginAbiVersionFn>(
         lookup_symbol(handle, "rookie_plugin_abi_version"));
     if (abi_function == nullptr) {
-        return fail(base::ErrorCode::kNotFound,
-                    "plugin does not export rookie_plugin_abi_version");
+        return fail(base::ErrorCode::kNotFound, "plugin does not export rookie_plugin_abi_version");
     }
     const std::uint32_t abi = abi_function();
     if (abi != ROOKIE_PLUGIN_ABI_VERSION) {
-        return fail(base::ErrorCode::kNotSupported,
-                    "plugin ABI version is not supported");
+        return fail(base::ErrorCode::kNotSupported, "plugin ABI version is not supported");
     }
-    auto manifest_function = reinterpret_cast<RookiePluginManifestFn>(
-        lookup_symbol(handle, "rookie_plugin_manifest"));
+    auto manifest_function =
+        reinterpret_cast<RookiePluginManifestFn>(lookup_symbol(handle, "rookie_plugin_manifest"));
     if (manifest_function == nullptr) {
-        return fail(base::ErrorCode::kNotFound,
-                    "plugin does not export rookie_plugin_manifest");
+        return fail(base::ErrorCode::kNotFound, "plugin does not export rookie_plugin_manifest");
     }
     const RookiePluginManifest* manifest = manifest_function();
     if (manifest == nullptr) {
@@ -251,8 +263,8 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
         const RookieNodeDescC& source = manifest->nodes[index];
         if (source.type_id == nullptr || source.type_id[0] == '\0') {
             registry_->remove_plugin(tag);
-            return fail(base::ErrorCode::kInvalidArgument,
-                        "plugin node type id is missing", plugin_id);
+            return fail(base::ErrorCode::kInvalidArgument, "plugin node type id is missing",
+                        plugin_id);
         }
         NodeDescriptor descriptor;
         descriptor.type_id = source.type_id;
@@ -292,8 +304,8 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
         for (std::uint32_t parameter = 0; parameter < source.param_count; ++parameter) {
             if (source.params == nullptr) {
                 registry_->remove_plugin(tag);
-                return fail(base::ErrorCode::kInvalidArgument,
-                            "plugin param table is missing", plugin_id);
+                return fail(base::ErrorCode::kInvalidArgument, "plugin param table is missing",
+                            plugin_id);
             }
             ParamDescriptor param = convert_param(source.params[parameter]);
             if (param.id.empty()) {
@@ -308,6 +320,35 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
         if (!registered_status.ok()) {
             registry_->remove_plugin(tag);
             return fail(registered_status.code(), registered_status.message(), plugin_id);
+        }
+    }
+
+    const RookieRenderEntryC* render_entries =
+        static_cast<const RookieRenderEntryC*>(manifest->render_entries);
+    if (manifest->render_count > 0 && render_entries == nullptr) {
+        registry_->remove_plugin(tag);
+        return fail(base::ErrorCode::kInvalidArgument, "plugin render entry table is missing",
+                    plugin_id);
+    }
+    for (std::uint32_t index = 0; index < manifest->render_count; ++index) {
+        const RookieRenderEntryC& entry = render_entries[index];
+        if (entry.type_id == nullptr || entry.type_id[0] == '\0') {
+            registry_->remove_plugin(tag);
+            return fail(base::ErrorCode::kInvalidArgument, "plugin render type id is missing",
+                        plugin_id);
+        }
+        const std::string type_id = entry.type_id;
+        const std::uint32_t version = entry.type_version;
+        const base::Status registered = registry_->register_render_factory(
+            type_id, version,
+            [type_id, version, ops = entry.ops](
+                const RenderPrepareContext&) -> base::Result<std::unique_ptr<RenderNode>> {
+                return std::unique_ptr<RenderNode>(
+                    std::make_unique<PluginRenderNode>(type_id, version, ops));
+            });
+        if (!registered.ok()) {
+            registry_->remove_plugin(tag);
+            return fail(registered.code(), registered.message(), plugin_id);
         }
     }
 

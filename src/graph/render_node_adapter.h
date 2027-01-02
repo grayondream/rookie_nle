@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "graph/node.h"
 #include "plugin/render_node.h"
@@ -24,6 +25,7 @@ class RenderNodeAdapter final : public NodeBase {
     [[nodiscard]] PortDesc output_desc(int index) const override;
     [[nodiscard]] GpuWorkDesc gpu_work() const override;
     void execute(FrameContext& context) override;
+    base::Status execute_batch(std::vector<FrameContext>& contexts);
     [[nodiscard]] ContentSignature content_signature() const override;
 
     [[nodiscard]] const std::string& render_type_id() const noexcept {

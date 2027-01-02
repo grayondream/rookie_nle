@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "graph/plan_compiler.h"
+#include "graph/render_node_adapter.h"
 
 namespace rookie::nle {
 namespace {
@@ -62,12 +63,11 @@ std::uint64_t hash_frame(std::uint64_t seed, FrameNumber frame, const FrameData&
 }
 
 class JobFrameSink : public FrameSink {
-public:
+   public:
     JobFrameSink(FrameSink* user_sink, RenderReport* report)
         : user_sink_(user_sink), report_(report) {}
 
-    base::Status write(FrameNumber frame, const FrameData& data,
-                       const OutputSpec& spec) override {
+    base::Status write(FrameNumber frame, const FrameData& data, const OutputSpec& spec) override {
         if (report_ != nullptr) {
             report_->output_hash = hash_frame(report_->output_hash, frame, data);
         }
@@ -77,13 +77,13 @@ public:
         return base::Status::success();
     }
 
-private:
+   private:
     FrameSink* user_sink_{nullptr};
     RenderReport* report_{nullptr};
 };
 
 class SessionLeaseScope {
-public:
+   public:
     SessionLeaseScope(DecoderSessionPool* pool, std::vector<DecoderSessionKey> keys)
         : pool_(pool), keys_(std::move(keys)) {}
 
@@ -105,7 +105,7 @@ public:
     SessionLeaseScope(const SessionLeaseScope&) = delete;
     SessionLeaseScope& operator=(const SessionLeaseScope&) = delete;
 
-private:
+   private:
     DecoderSessionPool* pool_{nullptr};
     std::vector<DecoderSessionKey> keys_{};
 };
@@ -142,8 +142,7 @@ struct RenderScheduler::Impl {
     std::unordered_map<DedupeKey, std::shared_ptr<RenderJobState>, DedupeKeyHash> inflight;
     std::shared_ptr<RenderJobState> active_job{};
     std::vector<std::shared_ptr<OperationJobState>> operation_queue{};
-    std::unordered_map<UUID128, std::shared_ptr<OperationJobState>, UUID128Hash>
-        operation_jobs{};
+    std::unordered_map<UUID128, std::shared_ptr<OperationJobState>, UUID128Hash> operation_jobs{};
     std::shared_ptr<OperationJobState> active_operation{};
     bool stop{false};
     std::uint64_t sequence{0};
@@ -211,8 +210,8 @@ struct RenderScheduler::Impl {
             job->done.store(true);
             job->state = ProgressState::Cancelled;
             if (job->options.on_finished) {
-                job->options.on_finished(base::Status::error(base::ErrorCode::kCancelled,
-                                                             "scheduler stopped"));
+                job->options.on_finished(
+                    base::Status::error(base::ErrorCode::kCancelled, "scheduler stopped"));
             }
         }
     }
@@ -304,8 +303,7 @@ struct RenderScheduler::Impl {
             job->paused = false;
             callback = job->request.on_progress;
             progress.state = final_state;
-            progress.frame = job->last_rendered >= 0 ? job->last_rendered
-                                                     : job->range.start;
+            progress.frame = job->last_rendered >= 0 ? job->last_rendered : job->range.start;
             progress.total = job->range.duration;
             progress.message = std::move(message);
         }
@@ -341,9 +339,8 @@ struct RenderScheduler::Impl {
 
     void run_operation(const std::shared_ptr<OperationJobState>& job) {
         if (!job->graph) {
-            const base::Status status =
-                base::Status::error(base::ErrorCode::kInvalidArgument,
-                                    "operation graph is missing");
+            const base::Status status = base::Status::error(base::ErrorCode::kInvalidArgument,
+                                                            "operation graph is missing");
             job->state = ProgressState::Failed;
             job->done.store(true);
             if (job->options.on_finished) {
@@ -442,12 +439,11 @@ struct RenderScheduler::Impl {
             }
             base::Result<std::shared_ptr<const ExecutionPlan>> compiled =
                 base::Status::error(base::ErrorCode::kInternal, "not compiled");
-            const bool custom_compile =
-                !request.encode_output_path.empty() ||
-                request.media_root != compiler.builder_options().media_root;
+            const bool custom_compile = !request.encode_output_path.empty() ||
+                                        request.media_root != compiler.builder_options().media_root;
             if (!custom_compile) {
-                compiled = compiler.compile_cached(*snapshot.value(), request.range,
-                                                   request.output);
+                compiled =
+                    compiler.compile_cached(*snapshot.value(), request.range, request.output);
             } else {
                 GraphBuilderOptions options = compiler.builder_options();
                 options.encode_output_path = request.encode_output_path;
@@ -456,15 +452,13 @@ struct RenderScheduler::Impl {
                     options.media_root = request.media_root;
                 }
                 PlanCompiler custom(std::move(options));
-                auto custom_plan = custom.compile(*snapshot.value(), request.range,
-                                                  request.output);
+                auto custom_plan = custom.compile(*snapshot.value(), request.range, request.output);
                 if (!custom_plan.ok()) {
                     fail_job(job, ErrorCategory::Fatal, custom_plan.status().code(),
                              custom_plan.status().message());
                     return;
                 }
-                compiled = std::make_shared<const ExecutionPlan>(
-                    std::move(custom_plan).value());
+                compiled = std::make_shared<const ExecutionPlan>(std::move(custom_plan).value());
             }
             if (!compiled.ok()) {
                 fail_job(job, ErrorCategory::Fatal, compiled.status().code(),
@@ -497,6 +491,135 @@ struct RenderScheduler::Impl {
         }
         const std::uint64_t cpu_bytes = gpu_bytes / 2;
 
+        bool has_render_adapter = false;
+        for (const NodeId& id : plan->order) {
+            if (std::dynamic_pointer_cast<RenderNodeAdapter>(plan->graph->find_node(id)) !=
+                nullptr) {
+                has_render_adapter = true;
+                break;
+            }
+        }
+        if (has_render_adapter && request.mode == RenderMode::Export &&
+            request.range.duration > 1) {
+            FrameRange pending_range = request.range;
+            FrameNumber next_frame = request.range.start;
+            {
+                const std::lock_guard<std::mutex> lock(job->mutex);
+                pending_range = job->range;
+                next_frame = job->next_frame;
+            }
+            constexpr FrameNumber kBatchFrames = 64;
+            while (next_frame < pending_range.end()) {
+                bool cancel_now = false;
+                {
+                    const std::lock_guard<std::mutex> lock(job->mutex);
+                    cancel_now = job->cancel_requested;
+                }
+                if (cancel_now) {
+                    lease_scope.release();
+                    finish_job(job, ProgressState::Cancelled, "cancelled");
+                    return;
+                }
+                const FrameNumber count =
+                    std::min<FrameNumber>(kBatchFrames, pending_range.end() - next_frame);
+                RenderReport frame_report;
+                {
+                    const std::lock_guard<std::mutex> lock(job->mutex);
+                    frame_report.errors = job->report.errors;
+                    frame_report.output_hash = job->report.output_hash;
+                    frame_report.strict_mode = request.strict_mode;
+                }
+                JobFrameSink sink(request.sink.get(), &frame_report);
+                std::vector<FrameContext> contexts(static_cast<std::size_t>(count));
+                for (FrameNumber offset = 0; offset < count; ++offset) {
+                    FrameContext& context = contexts[static_cast<std::size_t>(offset)];
+                    context.frame = next_frame + offset;
+                    context.timebase = request.output.frame_rate;
+                    context.mode = request.mode;
+                    context.strict_mode = request.strict_mode;
+                    context.first_frame = context.frame == pending_range.start;
+                    context.final_frame = context.frame + 1 >= pending_range.end();
+                    context.output_spec = request.output;
+                    context.sink = &sink;
+                    context.report = &frame_report;
+                }
+                const std::size_t errors_before = frame_report.errors.size();
+                bool node_failed = false;
+                for (const NodeId& id : plan->order) {
+                    bool cancelled = false;
+                    {
+                        const std::lock_guard<std::mutex> lock(job->mutex);
+                        cancelled = job->cancel_requested;
+                    }
+                    if (cancelled) {
+                        for (FrameContext& context : contexts) {
+                            context.cancelled = true;
+                        }
+                        break;
+                    }
+                    const auto node = plan->graph->find_node(id);
+                    if (!node) {
+                        frame_report.errors.push_back(RenderError{
+                            ErrorCategory::Fatal, base::ErrorCode::kInternal,
+                            "plan node missing during batch execution", next_frame, id});
+                        node_failed = true;
+                        break;
+                    }
+                    if (auto adapter = std::dynamic_pointer_cast<RenderNodeAdapter>(node)) {
+                        const base::Status batch_status = adapter->execute_batch(contexts);
+                        if (!batch_status.ok()) {
+                            node_failed = true;
+                            break;
+                        }
+                    } else {
+                        for (FrameContext& context : contexts) {
+                            if (context.cancelled) {
+                                break;
+                            }
+                            node->execute(context);
+                        }
+                    }
+                }
+                const std::size_t new_errors = frame_report.errors.size() - errors_before;
+                const FrameNumber last_frame = next_frame + count - 1;
+                {
+                    const std::lock_guard<std::mutex> lock(job->mutex);
+                    job->report.errors = frame_report.errors;
+                    job->report.output_hash = frame_report.output_hash;
+                    if (new_errors == 0 && !node_failed) {
+                        job->report.completed_frames += count;
+                    } else {
+                        job->report.skipped_frames += new_errors > 0 ? 1 : count;
+                    }
+                    job->next_frame = last_frame + 1;
+                    job->last_rendered = last_frame;
+                }
+                if ((new_errors > 0 || node_failed) && request.strict_mode) {
+                    lease_scope.release();
+                    finish_job(job, ProgressState::Failed, "strict mode stopped on frame error");
+                    return;
+                }
+                Progress progress;
+                progress.state = ProgressState::Running;
+                progress.frame = last_frame;
+                progress.total = pending_range.duration;
+                invoke_progress(request.on_progress, progress);
+                next_frame = last_frame + 1;
+            }
+            bool cancelled = false;
+            {
+                const std::lock_guard<std::mutex> lock(job->mutex);
+                cancelled = job->cancel_requested;
+            }
+            lease_scope.release();
+            if (cancelled) {
+                finish_job(job, ProgressState::Cancelled, "cancelled");
+            } else {
+                finish_job(job, ProgressState::Completed, "");
+            }
+            return;
+        }
+
         while (true) {
             bool cancelled = false;
             bool completed = false;
@@ -511,9 +634,7 @@ struct RenderScheduler::Impl {
                 if (job->cancel_requested) {
                     cancelled = true;
                 } else if (job->paused) {
-                    job->cv.wait(lock, [&job]() {
-                        return !job->paused || job->cancel_requested;
-                    });
+                    job->cv.wait(lock, [&job]() { return !job->paused || job->cancel_requested; });
                     paused_waiting = true;
                     cancelled = job->cancel_requested;
                 }
@@ -525,8 +646,7 @@ struct RenderScheduler::Impl {
                         clock_frame = job->playback.clock->current_frame();
                         if (clock_frame >= range.end()) {
                             completed = true;
-                        } else if (clock_frame < range.start ||
-                                   clock_frame <= job->last_rendered) {
+                        } else if (clock_frame < range.start || clock_frame <= job->last_rendered) {
                             lock.unlock();
                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
                             continue;
@@ -534,8 +654,7 @@ struct RenderScheduler::Impl {
                             frame = clock_frame;
                             if (job->last_rendered >= range.start &&
                                 clock_frame > job->last_rendered + 1) {
-                                job->report.skipped_frames +=
-                                    clock_frame - job->last_rendered - 1;
+                                job->report.skipped_frames += clock_frame - job->last_rendered - 1;
                             }
                         }
                     } else {
@@ -571,8 +690,8 @@ struct RenderScheduler::Impl {
 
             bool admitted = admission.try_admit(gpu_bytes, cpu_bytes).ok();
             if (!admitted) {
-                const auto deadline = std::chrono::steady_clock::now() +
-                                      admission.config().queue_timeout;
+                const auto deadline =
+                    std::chrono::steady_clock::now() + admission.config().queue_timeout;
                 while (!admitted) {
                     if (job->cancel_requested) {
                         break;
@@ -706,8 +825,8 @@ struct RenderScheduler::Impl {
         }
     }
 
-    UUID128 submit_operation(std::shared_ptr<OperationGraph> graph,
-                             OperationJobOptions options, UUID128 job_id) {
+    UUID128 submit_operation(std::shared_ptr<OperationGraph> graph, OperationJobOptions options,
+                             UUID128 job_id) {
         auto state = std::make_shared<OperationJobState>();
         state->id = job_id.is_nil() ? generate_uuid_v7() : job_id;
         state->graph = std::move(graph);
@@ -725,8 +844,7 @@ struct RenderScheduler::Impl {
         const std::lock_guard<std::mutex> lock(queue_mutex);
         const auto iterator = operation_jobs.find(job_id);
         if (iterator == operation_jobs.end()) {
-            return base::Status::error(base::ErrorCode::kNotFound,
-                                       "operation job not found");
+            return base::Status::error(base::ErrorCode::kNotFound, "operation job not found");
         }
         iterator->second->cancel_requested.store(true);
         operation_cv.notify_all();
@@ -760,8 +878,8 @@ struct RenderScheduler::Impl {
 };
 
 RenderScheduler::RenderScheduler(std::shared_ptr<TimelineRegistry> registry,
-                                 GraphBuilderOptions builder_options,
-                                 RenderSchedulerConfig config, DecoderSessionPool* session_pool)
+                                 GraphBuilderOptions builder_options, RenderSchedulerConfig config,
+                                 DecoderSessionPool* session_pool)
     : impl_(std::make_unique<Impl>(std::move(registry), std::move(builder_options),
                                    std::move(config), session_pool)) {}
 
@@ -771,8 +889,7 @@ RenderHandle RenderScheduler::submit(const RenderRequest& request) {
     return impl_->enqueue(request, PlaybackContext{});
 }
 
-RenderHandle RenderScheduler::start_preview(const RenderRequest& request,
-                                            PlaybackContext context) {
+RenderHandle RenderScheduler::start_preview(const RenderRequest& request, PlaybackContext context) {
     RenderRequest preview = request;
     preview.mode = RenderMode::Preview;
     return impl_->enqueue(std::move(preview), context);

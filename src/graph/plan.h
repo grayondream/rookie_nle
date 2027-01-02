@@ -9,6 +9,12 @@
 
 namespace rookie::nle {
 
+struct RenderStage {
+    std::vector<NodeId> nodes{};
+    bool gpu{false};
+    bool fusible{false};
+};
+
 struct ExecutionPlan {
     TimelineVersion timeline_version{0};
     FrameRange output_range{0, 0};
@@ -16,6 +22,8 @@ struct ExecutionPlan {
     std::vector<NodeId> order{};
     std::vector<ResourceLease> leases{};
     std::shared_ptr<const EditGraph> graph{};
+    std::vector<RenderStage> render_stages{};
+    std::vector<NodeId> ordered_render_nodes{};
     std::uint64_t version{1};
 };
 
