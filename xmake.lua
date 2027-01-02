@@ -92,6 +92,9 @@ target("rookie_nle")
         "src/core/effect_value.h",
         "src/core/codec_value.h",
         {rootdir = "src", prefixdir = "rookie_nle"})
+    add_headerfiles(
+        "src/plugin/plugin_api.h",
+        {rootdir = "src/plugin", prefixdir = "rookie_nle"})
     set_prefixdir("/", {includedir = "include", libdir = "libs"})
     after_install(function (target)
         local base_error_src = path.join(os.projectdir(), "thirdparty/rookie_base/src/error")
@@ -136,6 +139,12 @@ target("rookie_nle_test_plugin")
     set_default(false)
     add_includedirs("src")
     add_files("tests/fixtures/sample_plugin.cpp")
+
+target("rookie_nle_sample_plugin")
+    set_kind("shared")
+    set_default(false)
+    add_includedirs("src")
+    add_files("examples/plugins/sample_render_plugin/sample_render_plugin.cpp")
 
 target("rookie_nle_tests")
     set_kind("binary")

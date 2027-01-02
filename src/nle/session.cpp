@@ -85,9 +85,8 @@ void EventHub::dispatch_job(const JobProgressEvent& event) {
 void EventHub::emit_event(Event event) {
     if (dispatcher_) {
         auto self = shared_from_this();
-        dispatcher_->post([self, event = std::move(event)]() mutable {
-            self->dispatch_event(event);
-        });
+        dispatcher_->post(
+            [self, event = std::move(event)]() mutable { self->dispatch_event(event); });
         return;
     }
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -97,9 +96,8 @@ void EventHub::emit_event(Event event) {
 void EventHub::emit_job(JobProgressEvent event) {
     if (dispatcher_) {
         auto self = shared_from_this();
-        dispatcher_->post([self, event = std::move(event)]() mutable {
-            self->dispatch_job(event);
-        });
+        dispatcher_->post(
+            [self, event = std::move(event)]() mutable { self->dispatch_job(event); });
         return;
     }
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -221,8 +219,7 @@ void NleSessionImpl::publish_preview_snapshot() {
         return;
     }
     Timeline preview = preview_session_->timeline();
-    preview_registry_version_ =
-        (1ULL << 63) | (++preview_registry_sequence_);
+    preview_registry_version_ = (1ULL << 63) | (++preview_registry_sequence_);
     preview.version = preview_registry_version_;
     registry->publish(std::make_shared<const Timeline>(std::move(preview)));
 }
@@ -249,10 +246,10 @@ std::vector<StoredMediaAsset> NleSessionImpl::media_assets_snapshot() const {
             assets.push_back(asset);
         }
     }
-    std::sort(assets.begin(), assets.end(), [](const StoredMediaAsset& lhs,
-                                               const StoredMediaAsset& rhs) {
-        return lhs.display_name < rhs.display_name;
-    });
+    std::sort(assets.begin(), assets.end(),
+              [](const StoredMediaAsset& lhs, const StoredMediaAsset& rhs) {
+                  return lhs.display_name < rhs.display_name;
+              });
     return assets;
 }
 
@@ -369,16 +366,14 @@ OutputSpec NleSessionImpl::preview_output_spec() const {
 std::filesystem::path NleSessionImpl::media_root() const {
     const std::filesystem::path project = current_project_path();
     if (!project.empty()) {
-        return project.parent_path().empty() ? std::filesystem::path{"."}
-                                             : project.parent_path();
+        return project.parent_path().empty() ? std::filesystem::path{"."} : project.parent_path();
     }
     std::error_code error;
     const auto cwd = std::filesystem::current_path(error);
     return error ? std::filesystem::path{"."} : cwd;
 }
 
-base::Status NleSessionImpl::validate_renderable(const Timeline& timeline,
-                                                 FrameRange range) const {
+base::Status NleSessionImpl::validate_renderable(const Timeline& timeline, FrameRange range) const {
     if (!range.valid() || range.empty()) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
                                    "render range is invalid or empty");
@@ -414,14 +409,13 @@ base::Status NleSessionImpl::validate_renderable(const Timeline& timeline,
             const std::filesystem::path resolved = resolve_project_path(media->path, root);
             std::error_code error;
             if (!std::filesystem::exists(resolved, error) || error) {
-                return base::Status::errorf(base::ErrorCode::kNotFound,
-                                            "media file is missing: {}", media->path);
+                return base::Status::errorf(base::ErrorCode::kNotFound, "media file is missing: {}",
+                                            media->path);
             }
         }
     }
     if (!has_active_video) {
-        return base::Status::error(base::ErrorCode::kNotFound,
-                                   "no renderable video clip in range");
+        return base::Status::error(base::ErrorCode::kNotFound, "no renderable video clip in range");
     }
     return base::Status::success();
 }
@@ -454,8 +448,7 @@ Capabilities NleSessionImpl::capabilities() const {
     result.audio_playback = has_audio_decoder_backend(AudioCodecBackendKind::FFmpeg);
     result.audio_export = false;
     result.gpu_preview = gpu_runtime_available() && has_compositor_backend() &&
-                         has_transition_renderer_backend() &&
-                         has_sticker_renderer_backend();
+                         has_transition_renderer_backend() && has_sticker_renderer_backend();
     result.ai_effects = false;
     return result;
 }
@@ -482,8 +475,7 @@ base::Status NleSessionImpl::initialize(SessionOptions session_options) {
         const bool exists = std::filesystem::exists(project_file, error) && !error;
         if (!exists && !options.create_if_missing) {
             return base::Status::errorf(base::ErrorCode::kNotFound,
-                                        "project file does not exist: {}",
-                                        project_file.string());
+                                        "project file does not exist: {}", project_file.string());
         }
         auto opened_store = SqliteStore::open(project_file);
         if (!opened_store.ok()) {
@@ -563,6 +555,59 @@ base::Status NleSessionImpl::initialize(SessionOptions session_options) {
         initial.snapshot = edit_session.timeline();
         initial.changes.push_back(ChangeChip{"0 轨道", "track"});
         commit_history_.push_back(std::move(initial));
+    }
+    if (plugin_host != nullptr && node_registry != nullptr) {
+        const auto node_type_available = [&](const std::string& type_id) {
+            if (type_id.empty()) {
+                return true;
+            }
+            if (node_registry->descriptor(type_id).ok()) {
+                return true;
+            }
+            if (type_id.starts_with("rookie.effect.")) {
+                return node_registry
+                    ->descriptor("rookie.render.effect." +
+                                 type_id.substr(std::string("rookie.effect.").size()))
+                    .ok();
+            }
+            if (type_id.starts_with("rookie.transition.")) {
+                return node_registry
+                    ->descriptor("rookie.render.transition." +
+                                 type_id.substr(std::string("rookie.transition.").size()))
+                    .ok();
+            }
+            return false;
+        };
+        const auto note_missing = [&](const std::string& type_id) {
+            if (node_type_available(type_id)) {
+                return;
+            }
+            PluginDiagnostic diagnostic;
+            diagnostic.plugin_id = type_id;
+            diagnostic.code = "not_found";
+            diagnostic.message = "missing plugin node type: " + type_id;
+            plugin_host->add_diagnostic(std::move(diagnostic));
+        };
+        for (const Track& track : timeline.tracks) {
+            for (const Effect& effect : track.effects) {
+                note_missing(effect.effective_type_id());
+            }
+            for (const Clip& clip : track.clips) {
+                for (const Effect& effect : clip.effects) {
+                    note_missing(effect.effective_type_id());
+                }
+                for (const Transition& transition : clip.transitions) {
+                    note_missing(transition.type_id.empty()
+                                     ? legacy_transition_type_id(transition.kind)
+                                     : transition.type_id);
+                }
+            }
+        }
+        for (const NodeGroup& group : timeline.node_groups) {
+            if (group.asset_id.find('.') != std::string::npos) {
+                note_missing(group.asset_id);
+            }
+        }
     }
     // Do not attach the SQLite store to EditSession: persistence is executed by operations.
     GraphBuilderOptions builder_options;

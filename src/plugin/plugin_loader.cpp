@@ -180,6 +180,11 @@ struct PluginHost::LoadedLibrary {
     }
 };
 
+void PluginHost::add_diagnostic(PluginDiagnostic diagnostic) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    diagnostics_.push_back(std::move(diagnostic));
+}
+
 PluginHost::PluginHost(std::shared_ptr<NodeRegistry> registry) : registry_(std::move(registry)) {}
 
 PluginHost::~PluginHost() = default;

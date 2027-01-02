@@ -16,7 +16,7 @@ namespace rookie::nle {
 base::Status validate_plugin_manifest(const RookiePluginManifest& manifest);
 
 class PluginHost {
-public:
+   public:
     explicit PluginHost(std::shared_ptr<NodeRegistry> registry);
     ~PluginHost();
 
@@ -28,8 +28,9 @@ public:
     [[nodiscard]] const std::vector<PluginDiagnostic>& diagnostics() const noexcept {
         return diagnostics_;
     }
+    void add_diagnostic(PluginDiagnostic diagnostic);
 
-private:
+   private:
     struct LoadedLibrary;
 
     std::shared_ptr<NodeRegistry> registry_{};

@@ -45,7 +45,9 @@ xmake run rookie_nle_demo /path/to/video.mp4
 xmake install -o <prefix> rookie_nle
 ```
 
-安装产物包含 `include/rookie_nle/` 下的应用级公开头、公共值类型头与 `libs/librookie_nle.so`（及其运行时依赖库）；入口为 `include/rookie_nle/nle.h`。安装采用 allowlist：只安装 `nle.h`、`nle/{types,commands,services,session}.h`、`core/*` 公共值类型和 `base/error/{status,result}.h`；内部 graph/schedule/persist/编解码后端/节点/操作图头文件不安装。安装时会把项目内头文件引用改写为 `rookie_nle/...`，消费者使用 `<prefix>/include` 作为 include root。
+安装产物包含 `include/rookie_nle/` 下的应用级公开头、公共值类型头、插件 C ABI 头 `plugin_api.h` 与 `libs/librookie_nle.so`（及其运行时依赖库）；入口为 `include/rookie_nle/nle.h`。安装采用 allowlist：只安装 `nle.h`、`nle/{types,commands,services,session}.h`、`core/*` 公共值类型、`plugin_api.h` 和 `base/error/{status,result}.h`；内部 graph/schedule/persist/plugin 实现头/节点/操作图头文件不安装。
+
+插件：所有新能力以 `NodeTier`（Clip/Task/Render）+ `NodeDescriptor` 注册；外部插件按 `SessionOptions::plugin_dirs` 加载，通过 `plugin_api.h` 的 C ABI 导出 manifest 与 render/task entries。示例见 `examples/plugins/sample_render_plugin/`（可选目标 `rookie_nle_sample_plugin`），完整约定见 `docs/design/plugin-architecture.md`。安装时会把项目内头文件引用改写为 `rookie_nle/...`，消费者使用 `<prefix>/include` 作为 include root。
 
 ## 公开接口
 

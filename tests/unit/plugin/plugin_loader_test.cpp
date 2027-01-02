@@ -382,4 +382,75 @@ TEST(PluginLoaderTest, GenericCommandsResolveRegistryDescriptors) {
     std::filesystem::remove_all(video_dir, error);
 }
 
+TEST(PluginLoaderTest, MissingPluginOnReopenReportsDiagnosticsAndFrameError) {
+    const std::filesystem::path plugin = find_test_plugin();
+    ASSERT_FALSE(plugin.empty());
+    TempPluginDir directory(plugin);
+    const std::filesystem::path work_dir =
+        std::filesystem::temp_directory_path() /
+        ("rookie_plugin_project_" + generate_uuid_v7().to_string());
+    std::filesystem::create_directories(work_dir);
+    const std::filesystem::path video_path = work_dir / "input.mp4";
+    write_generic_test_video(video_path);
+    const std::filesystem::path project_path = work_dir / "project.rookie";
+
+    SessionOptions options;
+    options.project_path = project_path;
+    options.plugin_dirs = {directory.directory};
+    {
+        auto opened = NleSession::open(options);
+        ASSERT_TRUE(opened.ok()) << opened.status().message();
+        auto session = std::move(opened).value();
+        ASSERT_TRUE(session->media().import_media({video_path}).ok());
+        MediaId media_id{};
+        ASSERT_TRUE(wait_generic(*session, [&]() {
+            auto assets = session->media().assets();
+            if (!assets.ok() || assets.value().empty()) {
+                return false;
+            }
+            media_id = assets.value().front().id;
+            return true;
+        }));
+        AddTrackCommand video_command;
+        video_command.kind = TrackKind::Video;
+        video_command.name = "V1";
+        auto track_result = session->edit().submit(video_command);
+        ASSERT_TRUE(track_result.ok()) << track_result.status().message();
+        const TrackId video_track{track_result.value().affected.front()};
+        InsertClipCommand insert;
+        insert.track = video_track;
+        insert.media = media_id;
+        insert.timeline_range = FrameRange{0, 2};
+        insert.source_range = FrameRange{0, 2};
+        insert.link_audio = false;
+        auto clip_result = session->edit().submit(insert);
+        ASSERT_TRUE(clip_result.ok()) << clip_result.status().message();
+        AddModifierCommand modifier;
+        modifier.clip = ClipId{clip_result.value().affected.front()};
+        modifier.type_id = "test.render.invert";
+        ASSERT_TRUE(session->edit().submit(modifier).ok());
+        bool saved = false;
+        auto subscription = session->events().subscribe({}, [&saved](const Event& event) {
+            if (event.kind == EventKind::ProjectSaved) {
+                saved = true;
+            }
+        });
+        ASSERT_TRUE(session->project().save().ok());
+        ASSERT_TRUE(wait_generic(*session, [&]() { return saved; }));
+        (void)subscription;
+        ASSERT_TRUE(session->project().close().ok());
+    }
+
+    std::error_code error;
+    std::filesystem::remove_all(directory.directory, error);
+    auto reopened = NleSession::open(options);
+    ASSERT_TRUE(reopened.ok()) << reopened.status().message();
+    auto session = std::move(reopened).value();
+    EXPECT_FALSE(session->edit().plugin_diagnostics().empty());
+    auto frame = session->timeline().pipeline(0);
+    ASSERT_FALSE(frame.ok());
+    EXPECT_NE(frame.status().message().find("test.render.invert"), std::string::npos);
+    std::filesystem::remove_all(work_dir, error);
+}
+
 }  // namespace rookie::nle
