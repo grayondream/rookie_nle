@@ -131,9 +131,15 @@ target("rookie_nle")
         add_syslinks("dl", "pthread")
     end
 
+target("rookie_nle_test_plugin")
+    set_kind("shared")
+    set_default(false)
+    add_includedirs("src")
+    add_files("tests/fixtures/sample_plugin.cpp")
+
 target("rookie_nle_tests")
     set_kind("binary")
-    add_deps("rookie_nle")
+    add_deps("rookie_nle", "rookie_nle_test_plugin")
     add_includedirs("src", "tests", ".", {public = true})
     add_packages("gtest")
     add_files("tests/**.cpp", "demo/demo_controller.cpp")

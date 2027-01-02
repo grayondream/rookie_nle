@@ -14,6 +14,8 @@
 #include "nle/session.h"
 #include "ops/operation.h"
 #include "persist/sqlite_store.h"
+#include "plugin/node_registry.h"
+#include "plugin/plugin_loader.h"
 #include "schedule/render_scheduler.h"
 
 namespace rookie::nle {
@@ -83,6 +85,8 @@ struct NleSessionImpl : public std::enable_shared_from_this<NleSessionImpl> {
     std::shared_ptr<SqliteStore> store{};
     EditSession edit_session{};
     std::shared_ptr<TimelineRegistry> registry{};
+    std::shared_ptr<NodeRegistry> node_registry{};
+    std::unique_ptr<PluginHost> plugin_host{};
     DecoderSessionPool decoder_pool_{};
     std::unique_ptr<RenderScheduler> scheduler{};
 

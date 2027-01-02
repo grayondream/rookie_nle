@@ -444,6 +444,13 @@ struct TransitionDescriptor {
     std::uint32_t type_version{1};
 };
 
+struct PluginDiagnostic {
+    std::string path{};
+    std::string plugin_id{};
+    std::string code{};
+    std::string message{};
+};
+
 struct NodeCatalogEntry {
     std::string type{};
     std::string label{};

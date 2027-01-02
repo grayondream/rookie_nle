@@ -11,6 +11,7 @@
 #include "media/video_codec_backend.h"
 #include "nle/session_impl.h"
 #include "ops/project_nodes.h"
+#include "plugin/builtins.h"
 
 namespace rookie::nle {
 
@@ -463,6 +464,10 @@ base::Status NleSessionImpl::initialize(SessionOptions session_options) {
     options = std::move(session_options);
     events = std::make_shared<EventHub>(options.dispatcher);
     registry = std::make_shared<TimelineRegistry>();
+    node_registry = std::make_shared<NodeRegistry>();
+    register_builtin_nodes(*node_registry);
+    plugin_host = std::make_unique<PluginHost>(node_registry);
+    (void)plugin_host->load_directories(options.plugin_dirs);
 
     std::filesystem::path project_file;
     std::shared_ptr<SqliteStore> loaded_store;

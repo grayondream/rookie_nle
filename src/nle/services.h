@@ -138,6 +138,7 @@ public:
     std::vector<TransitionDescriptor> transition_catalog() const;
     std::vector<NodeCatalogEntry> node_catalog() const;
     std::vector<FieldNodeDescriptor> field_catalog() const;
+    std::vector<PluginDiagnostic> plugin_diagnostics() const;
     base::Result<TimelineSelection> selection() const;
     base::Status set_selection(TimelineSelection selection);
     base::Result<std::map<std::string, std::string>> ui_state() const;

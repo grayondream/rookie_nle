@@ -12,6 +12,7 @@ struct SessionOptions {
     std::filesystem::path project_path{};
     bool create_if_missing{true};
     std::shared_ptr<EventDispatcher> dispatcher{};
+    std::vector<std::filesystem::path> plugin_dirs{};
 };
 
 class NleSession {

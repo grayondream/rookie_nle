@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
 
 #include "algorithm/algorithm_registry.h"
 #include "nle/session_impl.h"
+#include "plugin/builtins.h"
 #include "timeline/frame_mapping.h"
 
 namespace rookie::nle {
@@ -2174,6 +2176,10 @@ void emit_timeline_changed(NleSessionImpl& session, TimelineVersion version,
 
 }  // namespace
 
+std::vector<NodeCatalogEntry> builtin_catalog_snapshot() {
+    return build_node_catalog();
+}
+
 base::Status NleSessionImpl::translate_command(const Timeline& timeline,
                                                const EditCommand& command,
                                                std::vector<PrimitiveEditCommand>& out,
@@ -2643,7 +2649,37 @@ base::Status EditService::set_selection(TimelineSelection selection) {
 
 
 std::vector<NodeCatalogEntry> EditService::node_catalog() const {
-    return build_node_catalog();
+    std::vector<NodeCatalogEntry> catalog = build_node_catalog();
+    if (session_ == nullptr || session_->node_registry == nullptr) {
+        return catalog;
+    }
+    std::set<std::string> known;
+    for (const NodeCatalogEntry& entry : catalog) {
+        known.insert(entry.type);
+    }
+    for (const NodeDescriptor& descriptor : session_->node_registry->list()) {
+        if (known.contains(descriptor.type_id)) {
+            continue;
+        }
+        NodeCatalogEntry entry;
+        entry.type = descriptor.type_id;
+        entry.label = descriptor.display_name;
+        entry.category = descriptor.category;
+        entry.inputs = descriptor.inputs;
+        entry.outputs = descriptor.outputs;
+        entry.params = descriptor.params;
+        entry.type_version = descriptor.version;
+        entry.tier = descriptor.tier;
+        catalog.push_back(std::move(entry));
+    }
+    return catalog;
+}
+
+std::vector<PluginDiagnostic> EditService::plugin_diagnostics() const {
+    if (session_ == nullptr || session_->plugin_host == nullptr) {
+        return {};
+    }
+    return session_->plugin_host->diagnostics();
 }
 
 std::vector<FieldNodeDescriptor> EditService::field_catalog() const {
