@@ -567,6 +567,7 @@ base::Status NleSessionImpl::initialize(SessionOptions session_options) {
     // Do not attach the SQLite store to EditSession: persistence is executed by operations.
     GraphBuilderOptions builder_options;
     builder_options.media_root = media_root();
+    builder_options.registry = node_registry;
     scheduler = std::make_unique<RenderScheduler>(registry, builder_options,
                                                   RenderSchedulerConfig{}, &decoder_pool_);
     publish_formal_snapshot();

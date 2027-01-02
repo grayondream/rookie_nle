@@ -1,3 +1,5 @@
+#include "graph/graph_builder.h"
+
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -9,9 +11,11 @@
 #include <utility>
 
 #include "algorithm/gpu/rhi_gpu_runtime.h"
+#include "graph/composite_node.h"
 #include "graph/edit_graph.h"
-#include "graph/graph_builder.h"
 #include "graph/nodes.h"
+#include "graph/render_node_adapter.h"
+#include "plugin/builtins.h"
 
 namespace rookie::nle {
 namespace {
@@ -32,6 +36,12 @@ Clip make_clip(FrameNumber start, FrameNumber duration, MediaRef media = make_me
     clip.source_range = FrameRange{0, duration};
     clip.timeline_range = FrameRange{start, duration};
     return clip;
+}
+
+GraphBuilderOptions builder_options() {
+    GraphBuilderOptions options;
+    options.registry = default_builtin_node_registry();
+    return options;
 }
 
 Timeline make_timeline() {
@@ -67,8 +77,7 @@ Track make_effect_child(const TrackId& parent, int layer, Effect effect) {
     return track;
 }
 
-std::shared_ptr<EffectNode> find_effect(const std::shared_ptr<EditGraph>& graph,
-                                        EffectType type) {
+std::shared_ptr<EffectNode> find_effect(const std::shared_ptr<EditGraph>& graph, EffectType type) {
     for (const auto& [id, node] : graph->nodes()) {
         (void)id;
         if (node->type() != NodeType::Effect) {
@@ -83,14 +92,16 @@ std::shared_ptr<EffectNode> find_effect(const std::shared_ptr<EditGraph>& graph,
 }
 
 class ScopedEnvironmentVariable {
-public:
+   public:
     explicit ScopedEnvironmentVariable(const char* name) : name_(name) {
         const char* current = std::getenv(name_);
         if (current != nullptr) {
             saved_ = std::string(current);
         }
     }
-    ~ScopedEnvironmentVariable() { (void)restore(); }
+    ~ScopedEnvironmentVariable() {
+        (void)restore();
+    }
     ScopedEnvironmentVariable(const ScopedEnvironmentVariable&) = delete;
     ScopedEnvironmentVariable& operator=(const ScopedEnvironmentVariable&) = delete;
 
@@ -109,19 +120,17 @@ public:
         return unsetenv(name_) == 0;
     }
 
-private:
+   private:
     const char* name_;
     std::optional<std::string> saved_;
     bool restored_{false};
 };
 
-FrameData solid_frame(const PortDesc& desc, std::uint8_t r, std::uint8_t g,
-                      std::uint8_t b) {
+FrameData solid_frame(const PortDesc& desc, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
     FrameData frame;
     frame.desc = desc;
-    const std::size_t pixels =
-        static_cast<std::size_t>(desc.resolution.width) *
-        static_cast<std::size_t>(desc.resolution.height);
+    const std::size_t pixels = static_cast<std::size_t>(desc.resolution.width) *
+                               static_cast<std::size_t>(desc.resolution.height);
     frame.bytes.resize(pixels * 4U);
     for (std::size_t index = 0; index < frame.bytes.size(); index += 4U) {
         frame.bytes[index] = r;
@@ -160,19 +169,42 @@ CompositeRunResult run_composite(CompositeNode& node, const FrameData& first,
     return result;
 }
 
-std::shared_ptr<CompositeNode> find_transition_composite(
-    const std::shared_ptr<EditGraph>& graph) {
+std::shared_ptr<RenderNodeAdapter> find_transition_node(const std::shared_ptr<EditGraph>& graph) {
     for (const auto& [id, node] : graph->nodes()) {
         (void)id;
-        if (node->type() != NodeType::Composite) {
+        if (node->type() != NodeType::Effect) {
             continue;
         }
-        auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
-        if (composite != nullptr && !composite->transitions().empty()) {
-            return composite;
+        auto adapter = std::dynamic_pointer_cast<RenderNodeAdapter>(node);
+        if (adapter != nullptr &&
+            adapter->render_type_id().starts_with("rookie.render.transition.")) {
+            return adapter;
         }
     }
     return nullptr;
+}
+
+CompositeRunResult run_transition(RenderNodeAdapter& node, const FrameData& first,
+                                  const FrameData& second, FrameNumber frame) {
+    const ResourceSlot first_slot{generate_uuid_v7(), 0};
+    const ResourceSlot second_slot{generate_uuid_v7(), 0};
+    EXPECT_TRUE(node.bind_input(0, first_slot).ok());
+    EXPECT_TRUE(node.bind_input(1, second_slot).ok());
+    FrameContext context;
+    context.frame = frame;
+    context.timebase = Rational{30, 1};
+    context.slots[first_slot] = first;
+    context.slots[second_slot] = second;
+    RenderReport report;
+    context.report = &report;
+    node.execute(context);
+    CompositeRunResult result;
+    result.report = report;
+    const auto iterator = context.slots.find(ResourceSlot{node.id(), 0});
+    if (iterator != context.slots.end()) {
+        result.output = iterator->second;
+    }
+    return result;
 }
 
 TEST(GraphBuilderTest, BuildsCroppedActiveBranchesOnly) {
@@ -186,7 +218,7 @@ TEST(GraphBuilderTest, BuildsCroppedActiveBranchesOnly) {
     ASSERT_TRUE(timeline.add_clip(track.id, early).ok());
     ASSERT_TRUE(timeline.add_clip(track.id, active).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{30, 5}, small_output());
     ASSERT_TRUE(built.ok());
     const auto graph = built.value();
@@ -219,7 +251,7 @@ TEST(GraphBuilderTest, ChainsEffectsAndInsertsImplicitConvert) {
     clip.effects.push_back(brightness);
     ASSERT_TRUE(timeline.add_clip(track.id, clip).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok());
     const auto graph = built.value();
@@ -249,7 +281,7 @@ TEST(GraphBuilderTest, InsertsDecoderNodeAndOptionalEncoderNode) {
     ASSERT_TRUE(timeline.add_track(track).ok());
     ASSERT_TRUE(timeline.add_clip(track.id, make_clip(0, 10)).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto decoded = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(decoded.ok());
     int decoder_nodes = 0;
@@ -267,7 +299,7 @@ TEST(GraphBuilderTest, InsertsDecoderNodeAndOptionalEncoderNode) {
     EXPECT_EQ(decoder_nodes, 1);
     EXPECT_EQ(encoder_nodes, 0);
 
-    GraphBuilderOptions encode_options;
+    GraphBuilderOptions encode_options = builder_options();
     encode_options.encode_output_path =
         std::filesystem::temp_directory_path() / "rookie_nle_builder_encode.mp4";
     encode_options.encode_options.codec = "mpeg4";
@@ -302,7 +334,7 @@ TEST(GraphBuilderTest, IgnoresAudioTracksInVideoGraph) {
     ASSERT_TRUE(timeline.add_track(audio).ok());
     ASSERT_TRUE(timeline.add_clip(audio.id, make_clip(0, 10)).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok()) << built.status().message();
     int video_sources = 0;
@@ -333,7 +365,7 @@ TEST(GraphBuilderTest, SkipsDisabledTrack) {
     ASSERT_TRUE(timeline.add_track(track).ok());
     ASSERT_TRUE(timeline.add_clip(track.id, make_clip(0, 10)).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok());
     for (const auto& [id, node] : built.value()->nodes()) {
@@ -360,24 +392,23 @@ TEST(GraphBuilderTest, ExpandsBoundaryTransitionInsideComposite) {
     ASSERT_TRUE(timeline.add_clip(track.id, first).ok());
     ASSERT_TRUE(timeline.add_clip(track.id, second).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{14, 12}, small_output());
     ASSERT_TRUE(built.ok());
     const auto graph = built.value();
     bool found_transition = false;
     for (const auto& [id, node] : graph->nodes()) {
-        if (node->type() != NodeType::Composite) {
-            continue;
-        }
-        const auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
-        ASSERT_NE(composite, nullptr);
-        if (!composite->transitions().empty()) {
-            found_transition = true;
-            EXPECT_EQ(composite->transitions()[0].kind, TransKind::CrossDissolve);
-            EXPECT_EQ(composite->transitions()[0].mix_range, (FrameRange{14, 6}));
+        (void)id;
+        if (node->type() == NodeType::Composite) {
+            const auto composite = std::dynamic_pointer_cast<CompositeNode>(node);
+            ASSERT_NE(composite, nullptr);
+            EXPECT_TRUE(composite->transitions().empty());
         }
     }
-    EXPECT_TRUE(found_transition);
+    const auto transition_node = find_transition_node(graph);
+    ASSERT_NE(transition_node, nullptr);
+    EXPECT_EQ(transition_node->render_type_id(), "rookie.render.transition.cross_dissolve");
+    EXPECT_EQ(transition_node->input_count(), 2);
     EXPECT_TRUE(graph->validate().ok());
 }
 
@@ -397,7 +428,7 @@ TEST(GraphBuilderTest, LayeringOrdersTracksByLayer) {
     ASSERT_TRUE(timeline.add_track(bottom).ok());
     ASSERT_TRUE(timeline.add_clip(bottom.id, make_clip(0, 10)).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok());
     const auto graph = built.value();
@@ -435,7 +466,7 @@ TEST(GraphBuilderTest, InlinesNestedTimelineIntoFlatDag) {
     nested.source_frame_rate = inner.project_frame_rate;
     ASSERT_TRUE(outer.add_clip(outer_track.id, nested).ok());
 
-    GraphBuilderOptions options;
+    GraphBuilderOptions options = builder_options();
     options.nested_resolver = [&inner](TimelineId id) -> const Timeline* {
         return id == inner.id ? &inner : nullptr;
     };
@@ -469,7 +500,7 @@ TEST(GraphBuilderTest, DetectsNestedCycle) {
     nested.source = NestedTimeline{outer.id};
     ASSERT_TRUE(outer.add_clip(track.id, nested).ok());
 
-    GraphBuilderOptions options;
+    GraphBuilderOptions options = builder_options();
     options.nested_resolver = [&outer](TimelineId id) -> const Timeline* {
         return id == outer.id ? &outer : nullptr;
     };
@@ -486,11 +517,11 @@ TEST(GraphBuilderTest, AppliesTrackEffectChildrenAfterTrackComposite) {
     video.kind = TrackKind::Video;
     ASSERT_TRUE(timeline.add_track(video).ok());
     ASSERT_TRUE(timeline.add_clip(video.id, make_clip(0, 10)).ok());
-    Track grade = make_effect_child(video.id, 0,
-                                    make_effect(EffectType::Brightness, FrameRange{2, 6}));
+    Track grade =
+        make_effect_child(video.id, 0, make_effect(EffectType::Brightness, FrameRange{2, 6}));
     ASSERT_TRUE(timeline.add_track(grade).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok()) << built.status().message();
     const auto graph = built.value();
@@ -564,7 +595,7 @@ TEST(GraphBuilderTest, IgnoresChildAudioAndEffectTracksAsRootVideo) {
     Track effect = make_effect_child(video.id, 0, make_effect(EffectType::Brightness));
     ASSERT_TRUE(timeline.add_track(effect).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok()) << built.status().message();
     const auto graph = built.value();
@@ -606,7 +637,7 @@ TEST(GraphBuilderTest, OrdersMultipleTrackEffectChildrenByLayer) {
     Track layer_zero = make_effect_child(video.id, 0, make_effect(EffectType::Brightness));
     ASSERT_TRUE(timeline.add_track(layer_zero).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 10}, small_output());
     ASSERT_TRUE(built.ok()) << built.status().message();
     const auto graph = built.value();
@@ -646,7 +677,7 @@ TEST(GraphBuilderTest, AppliesTrackEffectContentRangeAcrossGaps) {
     Track grade = make_effect_child(video.id, 0, make_effect(EffectType::Brightness));
     ASSERT_TRUE(timeline.add_track(grade).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{0, 30}, small_output());
     ASSERT_TRUE(built.ok()) << built.status().message();
     const auto effect = find_effect(built.value(), EffectType::Brightness);
@@ -693,13 +724,13 @@ TEST(GraphBuilderTest, GraphCompositeTransitionUsesGpuBackend) {
     ASSERT_TRUE(timeline.add_clip(track.id, first).ok());
     ASSERT_TRUE(timeline.add_clip(track.id, second).ok());
 
-    GraphBuilder builder;
+    GraphBuilder builder(builder_options());
     auto built = builder.build(timeline, FrameRange{14, 12}, small_output());
     ASSERT_TRUE(built.ok()) << built.status().message();
-    auto composite = find_transition_composite(built.value());
-    ASSERT_NE(composite, nullptr);
-    ASSERT_EQ(composite->input_count(), 2);
-    const PortDesc desc = composite->output_desc(0);
+    auto transition_node = find_transition_node(built.value());
+    ASSERT_NE(transition_node, nullptr);
+    ASSERT_EQ(transition_node->input_count(), 2);
+    const PortDesc desc = transition_node->output_desc(0);
     const FrameData first_frame = solid_frame(desc, 200, 100, 50);
     const FrameData second_frame = solid_frame(desc, 40, 20, 10);
 
@@ -707,11 +738,11 @@ TEST(GraphBuilderTest, GraphCompositeTransitionUsesGpuBackend) {
         GTEST_SKIP() << "GPU runtime is unavailable";
     }
     const CompositeRunResult gpu_result =
-        run_composite(*composite, first_frame, second_frame, 17);
+        run_transition(*transition_node, first_frame, second_frame, 17);
     EXPECT_TRUE(gpu_result.report.errors.empty());
-    ASSERT_EQ(gpu_result.output.bytes.size(),
-              static_cast<std::size_t>(desc.resolution.width) *
-                  static_cast<std::size_t>(desc.resolution.height) * 4U);
+    ASSERT_EQ(gpu_result.output.bytes.size(), static_cast<std::size_t>(desc.resolution.width) *
+                                                  static_cast<std::size_t>(desc.resolution.height) *
+                                                  4U);
     EXPECT_EQ(gpu_result.output.bytes[0], 120U);
     EXPECT_EQ(gpu_result.output.bytes[1], 60U);
     EXPECT_EQ(gpu_result.output.bytes[2], 30U);
@@ -722,10 +753,10 @@ TEST(GraphBuilderTest, GraphCompositeTransitionUsesGpuBackend) {
     ASSERT_TRUE(gpu_env.set("1"));
     auto disabled_built = builder.build(timeline, FrameRange{14, 12}, small_output());
     ASSERT_TRUE(disabled_built.ok()) << disabled_built.status().message();
-    auto disabled_composite = find_transition_composite(disabled_built.value());
-    ASSERT_NE(disabled_composite, nullptr);
+    auto disabled_transition = find_transition_node(disabled_built.value());
+    ASSERT_NE(disabled_transition, nullptr);
     const CompositeRunResult disabled_result =
-        run_composite(*disabled_composite, first_frame, second_frame, 17);
+        run_transition(*disabled_transition, first_frame, second_frame, 17);
     EXPECT_FALSE(disabled_result.report.errors.empty());
     EXPECT_TRUE(disabled_result.output.bytes.empty());
     ASSERT_TRUE(gpu_env.restore());
@@ -734,8 +765,8 @@ TEST(GraphBuilderTest, GraphCompositeTransitionUsesGpuBackend) {
 TEST(GraphBuilderTest, DetectsInvalidCyclicGraphConnections) {
     auto graph = std::make_shared<EditGraph>();
     Clip clip = make_clip(0, 10);
-    auto source = std::make_shared<ClipSourceNode>(
-        derive_uuid(clip.id, "source", 0), clip, FrameMapper{});
+    auto source =
+        std::make_shared<ClipSourceNode>(derive_uuid(clip.id, "source", 0), clip, FrameMapper{});
     const NodeId id = source->id();
     ASSERT_TRUE(graph->add_node(source).ok());
     EXPECT_FALSE(graph->connect(id, 0, id, 0).ok());

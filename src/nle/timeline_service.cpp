@@ -1197,6 +1197,7 @@ base::Result<PipelineSnapshot> TimelineService::pipeline(FrameNumber frame) cons
     const OutputSpec spec = session_->preview_output_spec();
     GraphBuilderOptions options;
     options.media_root = session_->media_root();
+    options.registry = session_->node_registry;
     auto built = GraphBuilder(options).build(*timeline, FrameRange{frame, 1}, spec);
     if (!built.ok()) {
         return built.status();

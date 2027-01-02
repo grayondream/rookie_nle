@@ -9,6 +9,7 @@
 #include "error/result.h"
 #include "graph/edit_graph.h"
 #include "media/video_codec.h"
+#include "plugin/node_registry.h"
 #include "timeline/frame_mapping.h"
 #include "timeline/timeline.h"
 
@@ -23,17 +24,18 @@ struct GraphBuilderOptions {
     std::filesystem::path encode_output_path{};
     VideoEncodeOptions encode_options{};
     std::filesystem::path media_root{};
+    std::shared_ptr<NodeRegistry> registry{};
 };
 
 class GraphBuilder {
-public:
+   public:
     explicit GraphBuilder(GraphBuilderOptions options = {}) : options_(std::move(options)) {}
 
-    [[nodiscard]] base::Result<std::shared_ptr<EditGraph>> build(
-        const Timeline& timeline, const FrameRange& output_range,
-        const OutputSpec& spec) const;
+    [[nodiscard]] base::Result<std::shared_ptr<EditGraph>> build(const Timeline& timeline,
+                                                                 const FrameRange& output_range,
+                                                                 const OutputSpec& spec) const;
 
-private:
+   private:
     GraphBuilderOptions options_{};
 };
 

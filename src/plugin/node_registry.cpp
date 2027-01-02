@@ -180,12 +180,71 @@ base::Result<std::unique_ptr<ClipCompiler>> NodeRegistry::create_clip_compiler(
     return iterator->second();
 }
 
+base::Status NodeRegistry::register_render_factory(const std::string& type_id,
+                                                   std::uint32_t version,
+                                                   RenderNodeFactory factory) {
+    const auto resolved = this->descriptor(type_id, version);
+    if (!resolved.ok()) {
+        return resolved.status();
+    }
+    if (resolved.value().tier != NodeTier::Render) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "render factory requires a Render tier descriptor: " + type_id);
+    }
+    if (!factory) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "render factory is empty");
+    }
+    const auto key = std::make_pair(type_id, version);
+    if (render_factories_.contains(key)) {
+        return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                   "render factory already registered: " + type_id);
+    }
+    render_factories_.emplace(key, std::move(factory));
+    return base::Status::success();
+}
+
+base::Result<std::unique_ptr<RenderNode>> NodeRegistry::create_render(
+    const std::string& type_id, std::optional<std::uint32_t> version,
+    const RenderPrepareContext& context) const {
+    const auto resolved = this->descriptor(type_id, version);
+    if (!resolved.ok()) {
+        return resolved.status();
+    }
+    if (resolved.value().tier != NodeTier::Render) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type is not a Render node: " + type_id);
+    }
+    const auto iterator =
+        render_factories_.find({resolved.value().type_id, resolved.value().version});
+    if (iterator == render_factories_.end() || !iterator->second) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "render node factory is not registered: " + type_id);
+    }
+    auto created = iterator->second(context);
+    if (!created.ok()) {
+        return created.status();
+    }
+    if (!created.value()) {
+        return base::Status::error(base::ErrorCode::kInternal,
+                                   "render factory returned null: " + type_id);
+    }
+    const base::Status prepared = created.value()->prepare(context);
+    if (!prepared.ok()) {
+        return prepared;
+    }
+    return created;
+}
+
 void NodeRegistry::remove_plugin(const std::string& plugin_id) {
     for (auto iterator = entries_.begin(); iterator != entries_.end();) {
         if (iterator->second.plugin_id == plugin_id) {
             const auto factory = clip_factories_.find(iterator->first);
             if (factory != clip_factories_.end()) {
                 clip_factories_.erase(factory);
+            }
+            const auto render_factory = render_factories_.find(iterator->first);
+            if (render_factory != render_factories_.end()) {
+                render_factories_.erase(render_factory);
             }
             iterator = entries_.erase(iterator);
         } else {

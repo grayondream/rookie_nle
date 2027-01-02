@@ -7,7 +7,10 @@
 #include <utility>
 #include <vector>
 
+#include "algorithm/algorithm_registry.h"
 #include "graph/nodes.h"
+#include "graph/render_node_adapter.h"
+#include "plugin/render_builtins.h"
 
 namespace rookie::nle {
 namespace {
@@ -28,6 +31,13 @@ struct Branch {
     ClipId clip_id{};
     FrameRange timeline_range{0, 0};
     ResourceSlot root{};
+};
+
+struct TransitionBranch {
+    int from_port{0};
+    int to_port{1};
+    FrameRange mix_range{0, 0};
+    std::shared_ptr<RenderNodeAdapter> node{};
 };
 
 struct TrackRoot {
@@ -76,8 +86,8 @@ ConvertReason convert_reason(const PortDesc& source, const PortDesc& target) {
     const bool scale = source.resolution != target.resolution;
     const bool format = source.media != target.media || source.format != target.format;
     const bool timebase = source.timebase != target.timebase;
-    const int differences = static_cast<int>(scale) + static_cast<int>(format) +
-                            static_cast<int>(timebase);
+    const int differences =
+        static_cast<int>(scale) + static_cast<int>(format) + static_cast<int>(timebase);
     if (differences > 1) {
         return ConvertReason::Combined;
     }
@@ -90,6 +100,24 @@ ConvertReason convert_reason(const PortDesc& source, const PortDesc& target) {
     return ConvertReason::Timebase;
 }
 
+base::Result<std::shared_ptr<RenderNodeAdapter>> make_render_node(
+    const BuildState& state, const NodeId& id, const std::string& type_id,
+    std::uint32_t type_version, NodeType node_type, const RenderPrepareContext& prepare) {
+    if (!state.options.registry) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node registry is not configured");
+    }
+    auto render = state.options.registry->create_render(type_id, type_version, prepare);
+    if (!render.ok()) {
+        return render.status();
+    }
+    const GpuWorkDesc work = render.value()->gpu_work();
+    auto adapter = std::make_shared<RenderNodeAdapter>(id, std::move(render).value(), node_type,
+                                                       type_id, type_version, prepare.input_descs,
+                                                       prepare.output_desc, work);
+    return adapter;
+}
+
 base::Result<ResourceSlot> add_convert(BuildState& state, int depth, const IdScope& scope,
                                        const UUID128& owner, const ResourceSlot& input,
                                        const PortDesc& input_desc, const PortDesc& target) {
@@ -98,8 +126,8 @@ base::Result<ResourceSlot> add_convert(BuildState& state, int depth, const IdSco
         return input;
     }
     const NodeId id = node_id(scope, owner, "convert", 0);
-    auto node = std::make_shared<ConvertNode>(id, dummy_input, target,
-                                              convert_reason(input_desc, target));
+    auto node =
+        std::make_shared<ConvertNode>(id, dummy_input, target, convert_reason(input_desc, target));
     base::Status status = add_node(state, depth, node);
     if (!status.ok()) {
         return status;
@@ -132,9 +160,7 @@ std::vector<const Track*> effect_children_by_layer(const Timeline& timeline,
         children.push_back(child);
     }
     std::stable_sort(children.begin(), children.end(),
-                     [](const Track* lhs, const Track* rhs) {
-                         return lhs->layer < rhs->layer;
-                     });
+                     [](const Track* lhs, const Track* rhs) { return lhs->layer < rhs->layer; });
     return children;
 }
 
@@ -188,8 +214,7 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
             }
             const FrameNumber expanded_start =
                 std::max<FrameNumber>(0, clip.timeline_range.start - before_extra);
-            const FrameRange expanded{expanded_start,
-                                      clip.timeline_range.end() - expanded_start};
+            const FrameRange expanded{expanded_start, clip.timeline_range.end() - expanded_start};
             if (!expanded.intersect(project_range).has_value()) {
                 continue;
             }
@@ -197,45 +222,68 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
             ResourceSlot root;
             PortDesc root_desc = target_desc;
 
-            if (const NestedTimeline* nested = clip.nested_source()) {
-                const Timeline* inner = state.options.nested_resolver
-                                            ? state.options.nested_resolver(nested->inner)
-                                            : nullptr;
-                if (inner == nullptr) {
-                    return base::Status::errorf(base::ErrorCode::kNotFound,
-                                                "nested timeline not found: {}",
-                                                nested->inner.to_string());
+            if (clip.nested_source() != nullptr) {
+                const std::string clip_type_id =
+                    clip.source_type_id.empty() || (clip.source_type_id == "rookie.clip.media" &&
+                                                    clip.nested_source() != nullptr)
+                        ? std::string("rookie.clip.nested_timeline")
+                        : clip.source_type_id;
+                auto compiler = state.options.registry->create_clip_compiler(clip_type_id);
+                if (!compiler.ok()) {
+                    return compiler.status();
                 }
-                if (depth + 1 > state.max_depth) {
-                    return base::Status::error(base::ErrorCode::kNotSupported,
-                                               "nested timeline depth limit exceeded");
+                ClipCompileContext compile_context{timeline,
+                                                   clip,
+                                                   project_range,
+                                                   spec,
+                                                   mapper,
+                                                   state.options.proxy_mode,
+                                                   state.options.mapping_policy,
+                                                   state.options.media_root,
+                                                   {}};
+                compile_context.compile_nested =
+                    [&](TimelineId inner_id, FrameRange requested_range,
+                        FrameMapper passed_mapper) -> base::Result<ResourceSlot> {
+                    const Timeline* inner = state.options.nested_resolver
+                                                ? state.options.nested_resolver(inner_id)
+                                                : nullptr;
+                    if (inner == nullptr) {
+                        return base::Status::errorf(base::ErrorCode::kNotFound,
+                                                    "nested timeline not found: {}",
+                                                    inner_id.to_string());
+                    }
+                    if (depth + 1 > state.max_depth) {
+                        return base::Status::error(base::ErrorCode::kNotSupported,
+                                                   "nested timeline depth limit exceeded");
+                    }
+                    const FrameNumber inner_start = clamp_to_source(
+                        clip, map_clip_frame(clip, timeline.project_frame_rate,
+                                             requested_range.start, state.options.mapping_policy));
+                    const FrameNumber inner_last = clamp_to_source(
+                        clip, map_clip_frame(clip, timeline.project_frame_rate,
+                                             requested_range.start + requested_range.duration - 1,
+                                             state.options.mapping_policy));
+                    const FrameNumber inner_duration =
+                        inner_last >= inner_start ? inner_last - inner_start + 1 : 1;
+                    const FrameRange inner_range{inner_start, inner_duration};
+                    FrameMapper inner_mapper = passed_mapper;
+                    inner_mapper.append_clip(clip, timeline.project_frame_rate,
+                                             state.options.mapping_policy);
+                    const IdScope inner_scope{true, clip.id};
+                    return build_timeline_graph(state, *inner, inner_range, spec, inner_mapper,
+                                                inner_scope, depth + 1);
+                };
+                auto compiled = compiler.value()->compile(compile_context);
+                if (!compiled.ok()) {
+                    return compiled.status();
                 }
-                const FrameNumber inner_start = clamp_to_source(
-                    clip, map_clip_frame(clip, timeline.project_frame_rate, project_range.start,
-                                         state.options.mapping_policy));
-                const FrameNumber inner_last = clamp_to_source(
-                    clip, map_clip_frame(clip, timeline.project_frame_rate,
-                                         project_range.start + project_range.duration - 1,
-                                         state.options.mapping_policy));
-                const FrameNumber inner_duration =
-                    inner_last >= inner_start ? inner_last - inner_start + 1 : 1;
-                const FrameRange inner_range{inner_start, inner_duration};
-                FrameMapper inner_mapper = mapper;
-                inner_mapper.append_clip(clip, timeline.project_frame_rate,
-                                         state.options.mapping_policy);
-                const IdScope inner_scope{true, clip.id};
-                auto inner_root = build_timeline_graph(state, *inner, inner_range, spec,
-                                                       inner_mapper, inner_scope, depth + 1);
-                if (!inner_root.ok()) {
-                    return inner_root.status();
-                }
-                root = inner_root.value();
+                root = compiled.value().root;
                 const EditGraph::NodePtr inner_node = state.graph->find_node(root.node);
                 if (inner_node != nullptr) {
                     root_desc = inner_node->output_desc(root.port);
                 }
-                auto converted = add_convert(state, depth, scope, clip.id, root, root_desc,
-                                             target_desc);
+                auto converted =
+                    add_convert(state, depth, scope, clip.id, root, root_desc, target_desc);
                 if (!converted.ok()) {
                     return converted.status();
                 }
@@ -257,7 +305,7 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                 if (const MediaRef* media = clip.media_source(); media != nullptr) {
                     const NodeId decoder_id = node_id(scope, clip.id, "decoder", 0);
                     auto decoder = std::make_shared<DecoderNode>(decoder_id, *media, root_desc,
-                                                                  state.options.media_root);
+                                                                 state.options.media_root);
                     base::Status decoder_status = add_node(state, depth, decoder);
                     if (!decoder_status.ok()) {
                         return decoder_status;
@@ -269,8 +317,8 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                     root = ResourceSlot{decoder_id, 0};
                     root_desc = decoder->output_desc(0);
                 }
-                auto converted = add_convert(state, depth, scope, clip.id, root, root_desc,
-                                             target_desc);
+                auto converted =
+                    add_convert(state, depth, scope, clip.id, root, root_desc, target_desc);
                 if (!converted.ok()) {
                     return converted.status();
                 }
@@ -278,8 +326,7 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                 root_desc = target_desc;
             }
 
-            for (std::size_t effect_index = 0; effect_index < clip.effects.size();
-                 ++effect_index) {
+            for (std::size_t effect_index = 0; effect_index < clip.effects.size(); ++effect_index) {
                 const Effect& effect = clip.effects[effect_index];
                 if (!effect.enabled) {
                     continue;
@@ -289,18 +336,57 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                     continue;
                 }
                 const NodeId effect_id = node_id(scope, clip.id, "effect", effect_index);
+                const std::string effect_type_id = effect.effective_type_id();
+                const bool builtin_effect = effect_type_from_id(effect_type_id).has_value() &&
+                                            effect_type_id.starts_with("rookie.effect.");
                 std::shared_ptr<INode> effect_node;
-                if (effect.type == EffectType::Sticker) {
-                    effect_node = std::make_shared<StickerNode>(
-                        effect_id, effect, clip.timeline_range, target_desc, mapper);
+                if (builtin_effect) {
+                    if (effect.type == EffectType::Sticker) {
+                        effect_node = std::make_shared<StickerNode>(
+                            effect_id, effect, clip.timeline_range, target_desc, mapper);
+                    } else {
+                        effect_node = std::make_shared<EffectNode>(
+                            effect_id, effect, clip.timeline_range, target_desc, mapper);
+                    }
+                    const base::Status status = add_node(state, depth, effect_node);
+                    if (!status.ok()) {
+                        return status;
+                    }
                 } else {
-                    effect_node = std::make_shared<EffectNode>(
-                        effect_id, effect, clip.timeline_range, target_desc, mapper);
+                    if (!state.options.registry) {
+                        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                                   "node registry is not configured");
+                    }
+                    if (!state.options.registry->descriptor(effect_type_id, effect.type_version)
+                             .ok()) {
+                        return base::Status::errorf(base::ErrorCode::kNotFound,
+                                                    "missing render node type: {}", effect_type_id);
+                    }
+                    RenderPrepareContext prepare;
+                    prepare.id = effect_id;
+                    prepare.type_id = effect_type_id;
+                    prepare.type_version = effect.type_version;
+                    prepare.clip_range = clip.timeline_range;
+                    prepare.active_range = effect.active_range;
+                    prepare.output_desc = target_desc;
+                    prepare.input_descs = {target_desc};
+                    prepare.mapper = mapper;
+                    prepare.output_spec = spec;
+                    prepare.params = effect.params;
+                    prepare.proxy_mode = state.options.proxy_mode;
+                    prepare.media_root = state.options.media_root;
+                    auto made = make_render_node(state, effect_id, effect_type_id,
+                                                 effect.type_version, NodeType::Effect, prepare);
+                    if (!made.ok()) {
+                        return made.status();
+                    }
+                    effect_node = made.value();
+                    const base::Status status = add_node(state, depth, effect_node);
+                    if (!status.ok()) {
+                        return status;
+                    }
                 }
-                base::Status status = add_node(state, depth, effect_node);
-                if (!status.ok()) {
-                    return status;
-                }
+                base::Status status = base::Status::success();
                 status = state.graph->connect(root.node, root.port, effect_id, 0);
                 if (!status.ok()) {
                     return status;
@@ -316,23 +402,12 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
             continue;
         }
 
-        const NodeId composite_id = node_id(scope, track.id, "composite_track", 0);
-        auto composite = std::make_shared<CompositeNode>(
-            composite_id, target_desc, mapper, static_cast<int>(branches.size()));
-        base::Status status = add_node(state, depth, composite);
-        if (!status.ok()) {
-            return status;
+        std::vector<TransitionBranch> transition_branches;
+        std::vector<FrameRange> branch_layers;
+        branch_layers.reserve(branches.size());
+        for (const Branch& branch : branches) {
+            branch_layers.push_back(branch.timeline_range);
         }
-        for (std::size_t port = 0; port < branches.size(); ++port) {
-            status = state.graph->connect(branches[port].root.node, branches[port].root.port,
-                                          composite_id, static_cast<int>(port));
-            if (!status.ok()) {
-                return status;
-            }
-            composite->set_layer(static_cast<int>(port),
-                                 CompositeLayer{branches[port].timeline_range, track.layer, 1.0F});
-        }
-
         for (std::size_t index = 0; index + 1 < track.clips.size(); ++index) {
             const Clip& left = track.clips[index];
             const Clip& right = track.clips[index + 1];
@@ -371,12 +446,91 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
             if (!mix_range.intersect(project_range).has_value()) {
                 continue;
             }
-            CompositeTransition binding;
-            binding.from_port = static_cast<int>(left_port->second);
-            binding.to_port = static_cast<int>(right_port->second);
-            binding.kind = selected.kind;
-            binding.mix_range = mix_range;
-            composite->add_transition(binding);
+            const NodeId transition_id =
+                node_id(scope, track.id, "transition", transition_branches.size());
+            const std::string base_type_id = selected.type_id.empty()
+                                                 ? legacy_transition_type_id(selected.kind)
+                                                 : selected.type_id;
+            const std::string render_type_id = builtin_render_transition_type_id(base_type_id);
+            if (!state.options.registry) {
+                return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                           "node registry is not configured");
+            }
+            if (!state.options.registry->descriptor(render_type_id, selected.type_version).ok()) {
+                return base::Status::errorf(base::ErrorCode::kNotFound,
+                                            "missing render node type: {}", render_type_id);
+            }
+            RenderPrepareContext prepare;
+            prepare.id = transition_id;
+            prepare.type_id = render_type_id;
+            prepare.type_version = selected.type_version;
+            prepare.clip_range = mix_range;
+            prepare.active_range = mix_range;
+            prepare.output_desc = target_desc;
+            prepare.input_descs = {target_desc, target_desc};
+            prepare.mapper = mapper;
+            prepare.output_spec = spec;
+            prepare.params = selected.params;
+            prepare.params.set("transition_kind", static_cast<std::int64_t>(selected.kind));
+            prepare.params.set("mix_start", static_cast<std::int64_t>(mix_start));
+            prepare.params.set("mix_duration", static_cast<std::int64_t>(mix_range.duration));
+            prepare.proxy_mode = state.options.proxy_mode;
+            prepare.media_root = state.options.media_root;
+            auto made = make_render_node(state, transition_id, render_type_id,
+                                         selected.type_version, NodeType::Effect, prepare);
+            if (!made.ok()) {
+                return made.status();
+            }
+            const base::Status add_status = add_node(state, depth, made.value());
+            if (!add_status.ok()) {
+                return add_status;
+            }
+            const ResourceSlot from_root = branches[left_port->second].root;
+            const ResourceSlot to_root = branches[right_port->second].root;
+            base::Status connect_status =
+                state.graph->connect(from_root.node, from_root.port, transition_id, 0);
+            if (!connect_status.ok()) {
+                return connect_status;
+            }
+            connect_status = state.graph->connect(to_root.node, to_root.port, transition_id, 1);
+            if (!connect_status.ok()) {
+                return connect_status;
+            }
+            const FrameRange left_range = branch_layers[left_port->second];
+            const FrameRange before_mix{left_range.start,
+                                        std::max<FrameNumber>(0, mix_start - left_range.start)};
+            branch_layers[left_port->second] =
+                before_mix.duration > 0 ? before_mix : FrameRange{-1, 0};
+            TransitionBranch binding{static_cast<int>(left_port->second),
+                                     static_cast<int>(right_port->second), mix_range, made.value()};
+            transition_branches.push_back(std::move(binding));
+        }
+
+        const NodeId composite_id = node_id(scope, track.id, "composite_track", 0);
+        auto composite = std::make_shared<CompositeNode>(
+            composite_id, target_desc, mapper,
+            static_cast<int>(branches.size() + transition_branches.size()));
+        base::Status status = add_node(state, depth, composite);
+        if (!status.ok()) {
+            return status;
+        }
+        for (std::size_t port = 0; port < branches.size(); ++port) {
+            status = state.graph->connect(branches[port].root.node, branches[port].root.port,
+                                          composite_id, static_cast<int>(port));
+            if (!status.ok()) {
+                return status;
+            }
+            composite->set_layer(static_cast<int>(port),
+                                 CompositeLayer{branch_layers[port], track.layer, 1.0F});
+        }
+        for (std::size_t index = 0; index < transition_branches.size(); ++index) {
+            const int port = static_cast<int>(branches.size() + index);
+            const TransitionBranch& transition = transition_branches[index];
+            status = state.graph->connect(transition.node->id(), 0, composite_id, port);
+            if (!status.ok()) {
+                return status;
+            }
+            composite->set_layer(port, CompositeLayer{transition.mix_range, track.layer, 1.0F});
         }
 
         ResourceSlot track_root{composite_id, 0};
@@ -398,22 +552,61 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
                     if (!active.intersect(project_range).has_value()) {
                         continue;
                     }
-                    const NodeId effect_id =
-                        node_id(scope, child->id, "effect", effect_index);
+                    const NodeId effect_id = node_id(scope, child->id, "effect", effect_index);
+                    const std::string effect_type_id = effect.effective_type_id();
+                    const bool builtin_effect = effect_type_from_id(effect_type_id).has_value() &&
+                                                effect_type_id.starts_with("rookie.effect.");
                     std::shared_ptr<INode> effect_node;
-                    if (effect.type == EffectType::Sticker) {
-                        effect_node = std::make_shared<StickerNode>(
-                            effect_id, effect, content_range, target_desc, mapper);
+                    if (builtin_effect) {
+                        if (effect.type == EffectType::Sticker) {
+                            effect_node = std::make_shared<StickerNode>(
+                                effect_id, effect, content_range, target_desc, mapper);
+                        } else {
+                            effect_node = std::make_shared<EffectNode>(
+                                effect_id, effect, content_range, target_desc, mapper);
+                        }
+                        base::Status status = add_node(state, depth, effect_node);
+                        if (!status.ok()) {
+                            return status;
+                        }
                     } else {
-                        effect_node = std::make_shared<EffectNode>(
-                            effect_id, effect, content_range, target_desc, mapper);
+                        if (!state.options.registry) {
+                            return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                                       "node registry is not configured");
+                        }
+                        if (!state.options.registry->descriptor(effect_type_id, effect.type_version)
+                                 .ok()) {
+                            return base::Status::errorf(base::ErrorCode::kNotFound,
+                                                        "missing render node type: {}",
+                                                        effect_type_id);
+                        }
+                        RenderPrepareContext prepare;
+                        prepare.id = effect_id;
+                        prepare.type_id = effect_type_id;
+                        prepare.type_version = effect.type_version;
+                        prepare.clip_range = content_range;
+                        prepare.active_range = effect.active_range;
+                        prepare.output_desc = target_desc;
+                        prepare.input_descs = {target_desc};
+                        prepare.mapper = mapper;
+                        prepare.output_spec = spec;
+                        prepare.params = effect.params;
+                        prepare.proxy_mode = state.options.proxy_mode;
+                        prepare.media_root = state.options.media_root;
+                        auto made =
+                            make_render_node(state, effect_id, effect_type_id, effect.type_version,
+                                             NodeType::Effect, prepare);
+                        if (!made.ok()) {
+                            return made.status();
+                        }
+                        effect_node = made.value();
+                        const base::Status status = add_node(state, depth, effect_node);
+                        if (!status.ok()) {
+                            return status;
+                        }
                     }
-                    base::Status status = add_node(state, depth, effect_node);
-                    if (!status.ok()) {
-                        return status;
-                    }
-                    status = state.graph->connect(track_root.node, track_root.port,
-                                                  effect_id, 0);
+                    base::Status status = base::Status::success();
+                    status = state.graph->connect(track_root.node, track_root.port, effect_id, 0);
                     if (!status.ok()) {
                         return status;
                     }
@@ -424,13 +617,12 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
         track_roots.push_back(TrackRoot{track_root, track.layer});
     }
 
-    std::stable_sort(track_roots.begin(), track_roots.end(),
-                     [](const TrackRoot& lhs, const TrackRoot& rhs) {
-                         return lhs.layer < rhs.layer;
-                     });
+    std::stable_sort(
+        track_roots.begin(), track_roots.end(),
+        [](const TrackRoot& lhs, const TrackRoot& rhs) { return lhs.layer < rhs.layer; });
     const NodeId final_id = node_id(scope, timeline.id, "composite_final", 0);
-    auto final_composite = std::make_shared<CompositeNode>(
-        final_id, target_desc, mapper, static_cast<int>(track_roots.size()));
+    auto final_composite = std::make_shared<CompositeNode>(final_id, target_desc, mapper,
+                                                           static_cast<int>(track_roots.size()));
     final_composite->set_layer_stack(true);
     base::Status status = add_node(state, depth, final_composite);
     if (!status.ok()) {
@@ -453,6 +645,10 @@ base::Result<ResourceSlot> build_timeline_graph(BuildState& state, const Timelin
 base::Result<std::shared_ptr<EditGraph>> GraphBuilder::build(const Timeline& timeline,
                                                              const FrameRange& output_range,
                                                              const OutputSpec& spec) const {
+    if (!options_.registry) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node registry is not configured");
+    }
     if (!spec.valid()) {
         return base::Status::error(base::ErrorCode::kInvalidArgument, "output spec is invalid");
     }
@@ -484,8 +680,8 @@ base::Result<std::shared_ptr<EditGraph>> GraphBuilder::build(const Timeline& tim
     auto graph = std::make_shared<EditGraph>();
     BuildState state{options_, graph, {}, options_.max_nested_depth};
     const IdScope root_scope;
-    auto root = build_timeline_graph(state, timeline, project_range, spec, root_mapper,
-                                     root_scope, 0);
+    auto root =
+        build_timeline_graph(state, timeline, project_range, spec, root_mapper, root_scope, 0);
     if (!root.ok()) {
         return root.status();
     }

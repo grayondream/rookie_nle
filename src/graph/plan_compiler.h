@@ -9,6 +9,7 @@
 #include "error/result.h"
 #include "graph/graph_builder.h"
 #include "graph/plan.h"
+#include "plugin/builtins.h"
 
 namespace rookie::nle {
 
@@ -25,9 +26,13 @@ struct PlanKeyHash {
 };
 
 class PlanCompiler {
-public:
-    explicit PlanCompiler(GraphBuilderOptions options = {})
-        : builder_(options), options_(std::move(options)) {}
+   public:
+    explicit PlanCompiler(GraphBuilderOptions options = {}) : options_(std::move(options)) {
+        if (!options_.registry) {
+            options_.registry = default_builtin_node_registry();
+        }
+        builder_ = GraphBuilder(options_);
+    }
 
     [[nodiscard]] base::Result<ExecutionPlan> compile(const Timeline& timeline,
                                                       const FrameRange& range,
@@ -42,12 +47,11 @@ public:
     void clear_cache() const;
     void invalidate_version(TimelineVersion version) const;
 
-private:
+   private:
     GraphBuilder builder_{};
     GraphBuilderOptions options_{};
     mutable std::mutex cache_mutex_{};
-    mutable std::unordered_map<PlanKey, std::shared_ptr<const ExecutionPlan>, PlanKeyHash>
-        cache_{};
+    mutable std::unordered_map<PlanKey, std::shared_ptr<const ExecutionPlan>, PlanKeyHash> cache_{};
 };
 
 }  // namespace rookie::nle

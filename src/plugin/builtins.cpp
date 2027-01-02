@@ -2,6 +2,7 @@
 
 #include "algorithm/algorithm_registry.h"
 #include "plugin/node_descriptor.h"
+#include "plugin/render_builtins.h"
 
 namespace rookie::nle {
 
@@ -32,6 +33,12 @@ NodeDescriptor descriptor_from_catalog(const NodeCatalogEntry& entry) {
 }
 
 }  // namespace
+
+std::shared_ptr<NodeRegistry> default_builtin_node_registry() {
+    auto registry = std::make_shared<NodeRegistry>();
+    register_builtin_nodes(*registry);
+    return registry;
+}
 
 void register_builtin_nodes(NodeRegistry& registry) {
     {
@@ -92,6 +99,7 @@ void register_builtin_nodes(NodeRegistry& registry) {
         descriptor.resource_mask = static_cast<std::uint64_t>(NodeResource::Gpu);
         (void)registry.register_descriptor(std::move(descriptor), "builtin");
     }
+    register_builtin_render_nodes(registry);
 }
 
 }  // namespace rookie::nle
