@@ -12,18 +12,11 @@ std::unique_ptr<ClipCompiler> make_nested_clip_compiler();
 
 namespace {
 
-NodeTier map_tier(const NodeCatalogEntry& entry) {
-    if (entry.category == "Field") {
-        return NodeTier::Render;
-    }
-    return NodeTier::Render;
-}
-
 NodeDescriptor descriptor_from_catalog(const NodeCatalogEntry& entry) {
     NodeDescriptor descriptor;
     descriptor.type_id = entry.type;
     descriptor.version = entry.type_version;
-    descriptor.tier = map_tier(entry);
+    descriptor.tier = entry.tier;
     descriptor.display_name = entry.label;
     descriptor.category = entry.category;
     descriptor.inputs = entry.inputs;

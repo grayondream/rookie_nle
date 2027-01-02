@@ -12,8 +12,67 @@
 #include "nle/session_impl.h"
 #include "ops/project_nodes.h"
 #include "plugin/builtins.h"
+#include "plugin/render_builtins.h"
 
 namespace rookie::nle {
+namespace {
+
+bool node_type_available(const NodeRegistry& registry, const std::string& type_id) {
+    if (type_id.empty()) {
+        return true;
+    }
+    if (registry.descriptor(type_id).ok()) {
+        return true;
+    }
+    const std::string alias = type_id.starts_with("rookie.effect.")
+                                  ? builtin_render_effect_type_id(type_id)
+                                  : (type_id.starts_with("rookie.transition.")
+                                         ? builtin_render_transition_type_id(type_id)
+                                         : std::string{});
+    return !alias.empty() && registry.descriptor(alias).ok();
+}
+
+void collect_missing_plugin_types(const Timeline& timeline, const NodeRegistry& registry,
+                                  PluginHost& plugin_host) {
+    const auto note_missing = [&](const std::string& type_id) {
+        if (node_type_available(registry, type_id)) {
+            return;
+        }
+        PluginDiagnostic diagnostic;
+        diagnostic.plugin_id = type_id;
+        diagnostic.code = "not_found";
+        diagnostic.message = "missing plugin node type: " + type_id;
+        plugin_host.add_diagnostic(std::move(diagnostic));
+    };
+    for (const Track& track : timeline.tracks) {
+        for (const Effect& effect : track.effects) {
+            note_missing(effect.effective_type_id());
+        }
+        for (const Clip& clip : track.clips) {
+            for (const Effect& effect : clip.effects) {
+                note_missing(effect.effective_type_id());
+            }
+            for (const Transition& transition : clip.transitions) {
+                note_missing(transition.type_id.empty() ? legacy_transition_type_id(transition.kind)
+                                                        : transition.type_id);
+            }
+        }
+    }
+    for (const NodeGroup& group : timeline.node_groups) {
+        if (group.asset_id.find('.') != std::string::npos) {
+            note_missing(group.asset_id);
+        }
+        for (const GraphNode& node : group.nodes) {
+            if (node.type.empty() || node.type == "effect" || node.type == "modifier" ||
+                node.type == "group_input" || node.type == "group_output") {
+                continue;
+            }
+            note_missing(node.type);
+        }
+    }
+}
+
+}  // namespace
 
 EventHub::EventHub(std::shared_ptr<EventDispatcher> dispatcher)
     : dispatcher_(std::move(dispatcher)) {}
@@ -557,57 +616,7 @@ base::Status NleSessionImpl::initialize(SessionOptions session_options) {
         commit_history_.push_back(std::move(initial));
     }
     if (plugin_host != nullptr && node_registry != nullptr) {
-        const auto node_type_available = [&](const std::string& type_id) {
-            if (type_id.empty()) {
-                return true;
-            }
-            if (node_registry->descriptor(type_id).ok()) {
-                return true;
-            }
-            if (type_id.starts_with("rookie.effect.")) {
-                return node_registry
-                    ->descriptor("rookie.render.effect." +
-                                 type_id.substr(std::string("rookie.effect.").size()))
-                    .ok();
-            }
-            if (type_id.starts_with("rookie.transition.")) {
-                return node_registry
-                    ->descriptor("rookie.render.transition." +
-                                 type_id.substr(std::string("rookie.transition.").size()))
-                    .ok();
-            }
-            return false;
-        };
-        const auto note_missing = [&](const std::string& type_id) {
-            if (node_type_available(type_id)) {
-                return;
-            }
-            PluginDiagnostic diagnostic;
-            diagnostic.plugin_id = type_id;
-            diagnostic.code = "not_found";
-            diagnostic.message = "missing plugin node type: " + type_id;
-            plugin_host->add_diagnostic(std::move(diagnostic));
-        };
-        for (const Track& track : timeline.tracks) {
-            for (const Effect& effect : track.effects) {
-                note_missing(effect.effective_type_id());
-            }
-            for (const Clip& clip : track.clips) {
-                for (const Effect& effect : clip.effects) {
-                    note_missing(effect.effective_type_id());
-                }
-                for (const Transition& transition : clip.transitions) {
-                    note_missing(transition.type_id.empty()
-                                     ? legacy_transition_type_id(transition.kind)
-                                     : transition.type_id);
-                }
-            }
-        }
-        for (const NodeGroup& group : timeline.node_groups) {
-            if (group.asset_id.find('.') != std::string::npos) {
-                note_missing(group.asset_id);
-            }
-        }
+        collect_missing_plugin_types(timeline, *node_registry, *plugin_host);
     }
     // Do not attach the SQLite store to EditSession: persistence is executed by operations.
     GraphBuilderOptions builder_options;

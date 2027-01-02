@@ -21,11 +21,11 @@ PluginRenderNode::~PluginRenderNode() {
 
 base::Status PluginRenderNode::prepare(const RenderPrepareContext& context) {
     prepare_context_ = context;
-    if (ops_.create == nullptr || ops_.render_batch == nullptr) {
+    if (ops_.render_batch == nullptr) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
                                    "plugin render ops are incomplete for " + type_id_);
     }
-    if (handle_ == nullptr) {
+    if (handle_ == nullptr && ops_.create != nullptr) {
         handle_ = ops_.create();
         if (handle_ == nullptr) {
             return base::Status::error(base::ErrorCode::kInternal,
@@ -46,6 +46,10 @@ base::Status PluginRenderNode::render_batch(RenderBatchContext& context) {
     if (handle_ == nullptr) {
         return base::Status::error(base::ErrorCode::kInternal,
                                    "plugin render node is not prepared");
+    }
+    if (context.range.duration < 0) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "render batch range duration is negative");
     }
     const std::size_t frames = static_cast<std::size_t>(context.range.duration);
     const std::size_t input_count = context.inputs.size();
@@ -145,7 +149,6 @@ ContentSignature PluginRenderNode::content_signature() const {
 GpuWorkDesc PluginRenderNode::gpu_work() const {
     GpuWorkDesc work;
     work.kind = GpuWorkKind::Compute;
-    work.outputs = {ResourceSlot{NodeId{}, 0}};
     work.required_caps = kGpuCapCompute;
     return work;
 }

@@ -33,11 +33,11 @@ base::Status PluginTaskNode::execute(const TaskExecutionContext& context, TaskAr
     if (cancelled_.load() || (context.cancelled && context.cancelled())) {
         return base::Status::error(base::ErrorCode::kCancelled, "task cancelled");
     }
-    if (ops_.create == nullptr || ops_.execute == nullptr) {
+    if (ops_.execute == nullptr) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
                                    "plugin task ops are incomplete: " + type_id_);
     }
-    if (handle_ == nullptr) {
+    if (handle_ == nullptr && ops_.create != nullptr) {
         handle_ = ops_.create();
         if (handle_ == nullptr) {
             return base::Status::error(base::ErrorCode::kInternal,
@@ -71,7 +71,15 @@ base::Status PluginTaskNode::execute(const TaskExecutionContext& context, TaskAr
     exec.is_cancelled = &task_is_cancelled;
     exec.cancel_user = const_cast<std::atomic<bool>*>(&cancelled_);
     const std::int32_t code = ops_.execute(handle_, &exec);
+    const auto release_result = [this, &result]() {
+        if (result.bytes != nullptr && ops_.free_buffer != nullptr) {
+            ops_.free_buffer(const_cast<std::uint8_t*>(result.bytes));
+            result.bytes = nullptr;
+            result.size = 0;
+        }
+    };
     if (code != 0) {
+        release_result();
         if (cancelled_.load() || code == 2) {
             return base::Status::error(base::ErrorCode::kCancelled, "task cancelled");
         }
@@ -83,10 +91,8 @@ base::Status PluginTaskNode::execute(const TaskExecutionContext& context, TaskAr
     }
     if (result.bytes != nullptr && result.size > 0) {
         output.bytes.assign(result.bytes, result.bytes + result.size);
-        if (ops_.free_buffer != nullptr) {
-            ops_.free_buffer(const_cast<std::uint8_t*>(result.bytes));
-        }
     }
+    release_result();
     return base::Status::success();
 }
 

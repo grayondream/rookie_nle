@@ -35,7 +35,7 @@ GpuWorkDesc RenderNodeAdapter::gpu_work() const {
     if (work.inputs.empty()) {
         work.inputs = input_slots();
     }
-    if (work.outputs.empty()) {
+    if (work.outputs.empty() || work.outputs.front().node.is_nil()) {
         work.outputs = {ResourceSlot{id_, 0}};
     }
     return work;

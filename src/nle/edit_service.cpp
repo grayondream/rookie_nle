@@ -491,6 +491,33 @@ ParamValue default_param_value(const ParamDescriptor& descriptor) {
     return value != nullptr ? *value : 0.0F;
 }
 
+GraphParam make_graph_param(const ParamDescriptor& descriptor) {
+    GraphParam param;
+    param.id = descriptor.id;
+    param.label = descriptor.label;
+    param.mode = "constant";
+    param.value = default_param_value(descriptor);
+    param.accepts_field = descriptor.type == ParamValueType::Float;
+    if (param.accepts_field) {
+        param.domain = FieldDomain::Pixel;
+    }
+    return param;
+}
+
+void append_node_layout(GraphNode& node, const std::vector<NodeSocketDescriptor>& inputs,
+                        const std::vector<NodeSocketDescriptor>& outputs,
+                        const std::vector<ParamDescriptor>& params) {
+    for (const NodeSocketDescriptor& socket : inputs) {
+        node.inputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
+    }
+    for (const NodeSocketDescriptor& socket : outputs) {
+        node.outputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
+    }
+    for (const ParamDescriptor& descriptor : params) {
+        node.params.push_back(make_graph_param(descriptor));
+    }
+}
+
 GraphNode make_descriptor_node(const NodeDescriptor& descriptor, const NodeId& id) {
     GraphNode node;
     node.id = id;
@@ -501,24 +528,7 @@ GraphNode make_descriptor_node(const NodeDescriptor& descriptor, const NodeId& i
     node.is_switch = descriptor.type_id == "switch";
     node.is_compare = descriptor.type_id == "compare";
     node.is_boolean = descriptor.type_id == "boolean";
-    for (const NodeSocketDescriptor& socket : descriptor.inputs) {
-        node.inputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
-    }
-    for (const NodeSocketDescriptor& socket : descriptor.outputs) {
-        node.outputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
-    }
-    for (const ParamDescriptor& descriptor_param : descriptor.params) {
-        GraphParam param;
-        param.id = descriptor_param.id;
-        param.label = descriptor_param.label;
-        param.mode = "constant";
-        param.value = default_param_value(descriptor_param);
-        param.accepts_field = descriptor_param.type == ParamValueType::Float;
-        if (param.accepts_field) {
-            param.domain = FieldDomain::Pixel;
-        }
-        node.params.push_back(std::move(param));
-    }
+    append_node_layout(node, descriptor.inputs, descriptor.outputs, descriptor.params);
     return node;
 }
 
@@ -532,166 +542,84 @@ GraphNode make_catalog_node(const NodeCatalogEntry& entry, const NodeId& id) {
     node.is_switch = entry.is_switch;
     node.is_compare = entry.is_compare;
     node.is_boolean = entry.is_boolean;
-    for (const NodeSocketDescriptor& socket : entry.inputs) {
-        node.inputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
-    }
-    for (const NodeSocketDescriptor& socket : entry.outputs) {
-        node.outputs.push_back(GraphSocket{socket.name, socket.type, socket.is_field});
-    }
-    for (const ParamDescriptor& descriptor : entry.params) {
-        GraphParam param;
-        param.id = descriptor.id;
-        param.label = descriptor.label;
-        param.mode = "constant";
-        param.value = default_param_value(descriptor);
-        param.accepts_field = descriptor.type == ParamValueType::Float;
-        if (param.accepts_field) {
-            param.domain = FieldDomain::Pixel;
-        }
-        node.params.push_back(std::move(param));
-    }
+    append_node_layout(node, entry.inputs, entry.outputs, entry.params);
     return node;
 }
 
-NodeGroup make_node_group_for_effect(const Effect& effect, const std::string& display_name) {
+NodeGroup make_modifier_group_shell(const std::string& asset_id, const std::string& display_name,
+                                    NodeId& effect_node_id) {
     NodeGroup group;
     group.id = generate_uuid_v7();
     group.name = display_name;
-    group.asset_id = type_code(effect.type);
+    group.asset_id = asset_id;
     const auto catalog = build_node_catalog();
-    const auto append_node = [&catalog, &group](const std::string& type) -> std::string {
+    const auto append_node = [&catalog, &group](const std::string& type) -> NodeId {
         const NodeCatalogEntry* entry = find_catalog_entry(catalog, type);
         if (entry == nullptr) {
-            return {};
+            return NodeId{};
         }
         GraphNode node = make_catalog_node(*entry, generate_uuid_v7());
-        const std::string id = node.id.to_string();
+        const NodeId id = node.id;
         group.nodes.push_back(std::move(node));
         return id;
     };
-    const std::string input_id = append_node("group_input");
-    const std::string effect_node_id = append_node("effect");
-    const std::string output_id = append_node("group_output");
+    const NodeId input_id = append_node("group_input");
+    effect_node_id = append_node("effect");
+    const NodeId output_id = append_node("group_output");
     for (GraphNode& node : group.nodes) {
-        if (node.id.to_string() == input_id) {
+        if (node.id == input_id) {
             node.outputs = {GraphSocket{"Out", SocketType::Media, false}};
-        } else if (node.id.to_string() == output_id) {
+        } else if (node.id == output_id) {
             node.inputs = {GraphSocket{"In", SocketType::Media, false}};
         }
     }
+    if (!input_id.is_nil() && !effect_node_id.is_nil()) {
+        group.links.push_back(GraphLink{input_id, 0, effect_node_id, 0, SocketType::Media});
+    }
+    if (!effect_node_id.is_nil() && !output_id.is_nil()) {
+        group.links.push_back(GraphLink{effect_node_id, 0, output_id, 0, SocketType::Media});
+    }
+    return group;
+}
+
+void apply_modifier_group_params(NodeGroup& group, const NodeId& effect_node_id,
+                                 const std::vector<ParamDescriptor>& params,
+                                 const std::string& display_name,
+                                 const std::map<std::string, ParamValue>& constants) {
+    for (GraphNode& node : group.nodes) {
+        if (node.id != effect_node_id) {
+            continue;
+        }
+        node.name = display_name;
+        node.params.clear();
+        for (const ParamDescriptor& param : params) {
+            GraphParam graph_param = make_graph_param(param);
+            const auto iterator = constants.find(param.id);
+            if (iterator != constants.end()) {
+                graph_param.value = iterator->second;
+            }
+            node.params.push_back(std::move(graph_param));
+        }
+    }
+}
+
+NodeGroup make_node_group_for_effect(const Effect& effect, const std::string& display_name) {
+    NodeId effect_node_id;
+    NodeGroup group =
+        make_modifier_group_shell(type_code(effect.type), display_name, effect_node_id);
     if (auto descriptor = effect_descriptor(effect.type); descriptor.ok()) {
-        for (GraphNode& node : group.nodes) {
-            if (node.id.to_string() != effect_node_id) {
-                continue;
-            }
-            node.name = display_name;
-            node.params.clear();
-            for (const ParamDescriptor& param : descriptor.value().params) {
-                GraphParam graph_param;
-                graph_param.id = param.id;
-                graph_param.label = param.label;
-                graph_param.mode = "constant";
-                graph_param.value = default_param_value(param);
-                graph_param.accepts_field = param.type == ParamValueType::Float;
-                if (graph_param.accepts_field) {
-                    graph_param.domain = FieldDomain::Pixel;
-                }
-                const auto iterator = effect.params.constants.find(param.id);
-                if (iterator != effect.params.constants.end()) {
-                    graph_param.value = iterator->second;
-                }
-                node.params.push_back(std::move(graph_param));
-            }
-        }
-    }
-    const auto find_id = [&group](const std::string& text) {
-        for (const GraphNode& node : group.nodes) {
-            if (node.id.to_string() == text) {
-                return node.id;
-            }
-        }
-        return NodeId{};
-    };
-    if (!find_id(input_id).is_nil() && !find_id(effect_node_id).is_nil()) {
-        group.links.push_back(
-            GraphLink{find_id(input_id), 0, find_id(effect_node_id), 0, SocketType::Media});
-    }
-    if (!find_id(effect_node_id).is_nil() && !find_id(output_id).is_nil()) {
-        group.links.push_back(
-            GraphLink{find_id(effect_node_id), 0, find_id(output_id), 0, SocketType::Media});
+        apply_modifier_group_params(group, effect_node_id, descriptor.value().params, display_name,
+                                    effect.params.constants);
     }
     return group;
 }
 
 NodeGroup make_node_group_for_descriptor(const NodeDescriptor& descriptor, const ParamSet& params,
                                          const std::string& display_name) {
-    NodeGroup group;
-    group.id = generate_uuid_v7();
-    group.name = display_name;
-    group.asset_id = descriptor.type_id;
-    const auto catalog = build_node_catalog();
-    const auto append_node = [&catalog, &group](const std::string& type) -> std::string {
-        const NodeCatalogEntry* entry = find_catalog_entry(catalog, type);
-        if (entry == nullptr) {
-            return {};
-        }
-        GraphNode node = make_catalog_node(*entry, generate_uuid_v7());
-        const std::string id = node.id.to_string();
-        group.nodes.push_back(std::move(node));
-        return id;
-    };
-    const std::string input_id = append_node("group_input");
-    const std::string effect_node_id = append_node("effect");
-    const std::string output_id = append_node("group_output");
-    for (GraphNode& node : group.nodes) {
-        if (node.id.to_string() == input_id) {
-            node.outputs = {GraphSocket{"Out", SocketType::Media, false}};
-        } else if (node.id.to_string() == output_id) {
-            node.inputs = {GraphSocket{"In", SocketType::Media, false}};
-        }
-    }
-    for (GraphNode& node : group.nodes) {
-        if (node.id.to_string() != effect_node_id) {
-            continue;
-        }
-        node.name = display_name;
-        std::vector<GraphParam> params_spec;
-        for (const ParamDescriptor& param : descriptor.params) {
-            GraphParam graph_param;
-            graph_param.id = param.id;
-            graph_param.label = param.label;
-            graph_param.mode = "constant";
-            graph_param.value = default_param_value(param);
-            graph_param.accepts_field = param.type == ParamValueType::Float;
-            if (graph_param.accepts_field) {
-                graph_param.domain = FieldDomain::Pixel;
-            }
-            params_spec.push_back(std::move(graph_param));
-        }
-        node.params = std::move(params_spec);
-        for (GraphParam& param : node.params) {
-            const auto iterator = params.constants.find(param.id);
-            if (iterator != params.constants.end()) {
-                param.value = iterator->second;
-            }
-        }
-    }
-    const auto find_group_node_id = [&group](const std::string& text) {
-        for (const GraphNode& node : group.nodes) {
-            if (node.id.to_string() == text) {
-                return node.id;
-            }
-        }
-        return NodeId{};
-    };
-    if (!find_group_node_id(input_id).is_nil() && !find_group_node_id(effect_node_id).is_nil()) {
-        group.links.push_back(GraphLink{find_group_node_id(input_id), 0,
-                                        find_group_node_id(effect_node_id), 0, SocketType::Media});
-    }
-    if (!find_group_node_id(effect_node_id).is_nil() && !find_group_node_id(output_id).is_nil()) {
-        group.links.push_back(GraphLink{find_group_node_id(effect_node_id), 0,
-                                        find_group_node_id(output_id), 0, SocketType::Media});
-    }
+    NodeId effect_node_id;
+    NodeGroup group = make_modifier_group_shell(descriptor.type_id, display_name, effect_node_id);
+    apply_modifier_group_params(group, effect_node_id, descriptor.params, display_name,
+                                params.constants);
     return group;
 }
 

@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 
+#include "core/uuid.h"
+#include "graph/convert_node.h"
 #include "graph/graph_builder.h"
 #include "graph/render_node_adapter.h"
 #include "plugin/builtins.h"
@@ -204,6 +206,87 @@ TEST(NodeGroupCompilerTest, RejectsCycleAndPortMismatch) {
     auto mismatched = compiler.compile_effect(mismatch, input, desc, desc, {}, graph);
     ASSERT_FALSE(mismatched.ok());
     EXPECT_EQ(mismatched.status().code(), base::ErrorCode::kInvalidArgument);
+}
+
+TEST(NodeGroupCompilerTest, IgnoresDanglingUnreachableNodes) {
+    Timeline timeline = make_timeline();
+    Track track;
+    track.id = generate_uuid_v7();
+    track.kind = TrackKind::Video;
+    ASSERT_TRUE(timeline.add_track(track).ok());
+    Clip clip = make_clip();
+    NodeGroup group = make_group("rookie.render.effect.grayscale", 1.0F);
+    GraphNode dangling;
+    dangling.id = generate_uuid_v7();
+    dangling.type = "vendor.dead.unknown";
+    dangling.inputs = {GraphSocket{"In", SocketType::Media, false}};
+    dangling.outputs = {GraphSocket{"Out", SocketType::Media, false}};
+    group.nodes.push_back(dangling);
+    add_group_effect(clip, group);
+    ASSERT_TRUE(timeline.add_clip(track.id, clip).ok());
+    timeline.node_groups.push_back(group);
+
+    GraphBuilder builder(options(default_builtin_node_registry()));
+    auto built = builder.build(timeline, FrameRange{0, 5}, output_spec());
+    ASSERT_TRUE(built.ok()) << built.status().message();
+    EXPECT_TRUE(built.value()->validate().ok());
+}
+
+TEST(NodeGroupCompilerTest, SwitchSelectsConnectedPortByIndex) {
+    auto registry = default_builtin_node_registry();
+    NodeGroupCompiler compiler(registry);
+    EditGraph graph;
+    const PortDesc desc{};
+
+    NodeGroup group;
+    group.id = generate_uuid_v7();
+    group.asset_id = "rookie.render.effect.grayscale";
+    GraphNode input;
+    input.id = generate_uuid_v7();
+    input.type = "group_input";
+    input.outputs = {GraphSocket{"Out", SocketType::Media, false}};
+    auto make_effect = [](NodeId id) {
+        GraphNode node;
+        node.id = id;
+        node.type = "rookie.render.effect.grayscale";
+        node.inputs = {GraphSocket{"In", SocketType::Media, false}};
+        node.outputs = {GraphSocket{"Out", SocketType::Media, false}};
+        return node;
+    };
+    GraphNode first = make_effect(generate_uuid_v7());
+    GraphNode second = make_effect(generate_uuid_v7());
+    GraphNode toggle;
+    toggle.id = generate_uuid_v7();
+    toggle.type = "switch";
+    toggle.is_switch = true;
+    toggle.inputs = {GraphSocket{"Input A", SocketType::Media, false},
+                     GraphSocket{"Input B", SocketType::Media, false},
+                     GraphSocket{"Condition", SocketType::Bool, false}};
+    toggle.outputs = {GraphSocket{"Out", SocketType::Media, false}};
+    GraphParam index;
+    index.id = "index";
+    index.value = std::int64_t{1};
+    toggle.params = {index};
+    GraphNode output;
+    output.id = generate_uuid_v7();
+    output.type = "group_output";
+    output.inputs = {GraphSocket{"In", SocketType::Media, false}};
+    group.nodes = {input, first, second, toggle, output};
+    group.links = {GraphLink{input.id, 0, first.id, 0, SocketType::Media},
+                   GraphLink{input.id, 0, second.id, 0, SocketType::Media},
+                   GraphLink{first.id, 0, toggle.id, 0, SocketType::Media},
+                   GraphLink{second.id, 0, toggle.id, 1, SocketType::Media},
+                   GraphLink{toggle.id, 0, output.id, 0, SocketType::Media}};
+
+    const NodeId source_id = generate_uuid_v7();
+    ASSERT_TRUE(
+        graph.add_node(std::make_shared<ConvertNode>(source_id, desc, desc, ConvertReason::Format))
+            .ok());
+    const ResourceSlot input_slot{source_id, 0};
+    auto compiled = compiler.compile_effect(group, input_slot, desc, desc, {}, graph);
+    ASSERT_TRUE(compiled.ok()) << compiled.status().message();
+    EXPECT_EQ(compiled.value().node, derive_uuid(group.id, second.id.to_string(), 0));
+    EXPECT_EQ(compiled.value().port, 0);
 }
 
 TEST(NodeGroupCompilerTest, GroupUsesRegisteredPluginRenderNode) {

@@ -63,8 +63,15 @@ FrameContext make_legacy_context(RenderBatchContext& batch, FrameNumber frame) {
 
 class LegacyNodeRenderNode final : public RenderNode {
    public:
-    LegacyNodeRenderNode(std::shared_ptr<INode> node, PortDesc output_desc)
-        : node_(std::move(node)), output_desc_(output_desc) {}
+    explicit LegacyNodeRenderNode(std::shared_ptr<INode> node) : node_(std::move(node)) {
+        if (node_ == nullptr) {
+            return;
+        }
+        input_slots_.reserve(static_cast<std::size_t>(node_->input_count()));
+        for (int port = 0; port < node_->input_count(); ++port) {
+            input_slots_.push_back(ResourceSlot{node_->id(), port + 1});
+        }
+    }
 
     base::Status prepare(const RenderPrepareContext& context) override {
         (void)context;
@@ -86,15 +93,14 @@ class LegacyNodeRenderNode final : public RenderNode {
             }
             FrameContext frame_context = make_legacy_context(
                 context, context.range.start + static_cast<FrameNumber>(offset));
-            for (std::size_t port = 0; port < context.inputs.size(); ++port) {
-                if (port >= static_cast<std::size_t>(node_->input_count())) {
-                    break;
-                }
-                const ResourceSlot slot{generate_uuid_v7(), static_cast<int>(port)};
-                if (offset < context.inputs[port].size()) {
-                    frame_context.slots[slot] = context.inputs[port][offset];
-                } else if (!context.inputs[port].empty()) {
-                    frame_context.slots[slot] = context.inputs[port].front();
+            for (std::size_t port = 0; port < input_slots_.size(); ++port) {
+                const ResourceSlot& slot = input_slots_[port];
+                if (port < context.inputs.size()) {
+                    if (offset < context.inputs[port].size()) {
+                        frame_context.slots[slot] = context.inputs[port][offset];
+                    } else if (!context.inputs[port].empty()) {
+                        frame_context.slots[slot] = context.inputs[port].front();
+                    }
                 }
                 const base::Status bound = node_->bind_input(static_cast<int>(port), slot);
                 if (!bound.ok()) {
@@ -120,12 +126,14 @@ class LegacyNodeRenderNode final : public RenderNode {
 
    private:
     std::shared_ptr<INode> node_;
-    PortDesc output_desc_{};
+    std::vector<ResourceSlot> input_slots_{};
 };
 
 class TransitionRenderNode final : public RenderNode {
    public:
     base::Status prepare(const RenderPrepareContext& context) override {
+        type_id_ = context.type_id;
+        type_version_ = context.type_version;
         mapper_ = context.mapper;
         mix_start_ = int_param(context.params, "mix_start", 0);
         mix_duration_ = int_param(context.params, "mix_duration", 0);
@@ -213,7 +221,8 @@ class TransitionRenderNode final : public RenderNode {
 
     ContentSignature content_signature() const override {
         ContentHasher hasher;
-        hasher.add_string("transition_node");
+        hasher.add_string(type_id_.empty() ? std::string("transition_node") : type_id_);
+        hasher.add_u64(type_version_);
         hasher.add_i64(mix_start_);
         hasher.add_i64(mix_duration_);
         hasher.add_i64(kind_value_);
@@ -232,6 +241,8 @@ class TransitionRenderNode final : public RenderNode {
     }
 
    private:
+    std::string type_id_{};
+    std::uint32_t type_version_{1};
     FrameMapper mapper_{};
     FrameNumber mix_start_{0};
     FrameNumber mix_duration_{0};
@@ -322,7 +333,7 @@ void register_builtin_render_nodes(NodeRegistry& registry) {
                                                         context.mapper);
                 }
                 return std::unique_ptr<RenderNode>(
-                    std::make_unique<LegacyNodeRenderNode>(std::move(node), context.output_desc));
+                    std::make_unique<LegacyNodeRenderNode>(std::move(node)));
             });
     }
 

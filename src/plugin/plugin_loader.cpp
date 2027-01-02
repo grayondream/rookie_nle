@@ -265,12 +265,15 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
     }
     const std::string plugin_id = manifest->plugin_id;
     const std::string tag = "plugin:" + plugin_id + ":" + path.generic_string();
+    const auto fail_registration = [&](base::ErrorCode code, std::string message) {
+        registry_->remove_plugin(tag);
+        return fail(code, std::move(message), plugin_id);
+    };
     for (std::uint32_t index = 0; index < manifest->node_count; ++index) {
         const RookieNodeDescC& source = manifest->nodes[index];
         if (source.type_id == nullptr || source.type_id[0] == '\0') {
-            registry_->remove_plugin(tag);
-            return fail(base::ErrorCode::kInvalidArgument, "plugin node type id is missing",
-                        plugin_id);
+            return fail_registration(base::ErrorCode::kInvalidArgument,
+                                     "plugin node type id is missing");
         }
         NodeDescriptor descriptor;
         descriptor.type_id = source.type_id;
@@ -285,9 +288,8 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
         descriptor.export_supported = source.export_supported != 0;
         for (std::uint32_t port = 0; port < source.input_count; ++port) {
             if (source.inputs == nullptr || source.inputs[port].name == nullptr) {
-                registry_->remove_plugin(tag);
-                return fail(base::ErrorCode::kInvalidArgument,
-                            "plugin input port description is invalid", plugin_id);
+                return fail_registration(base::ErrorCode::kInvalidArgument,
+                                         "plugin input port description is invalid");
             }
             NodeSocketDescriptor socket;
             socket.name = source.inputs[port].name;
@@ -297,9 +299,8 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
         }
         for (std::uint32_t port = 0; port < source.output_count; ++port) {
             if (source.outputs == nullptr || source.outputs[port].name == nullptr) {
-                registry_->remove_plugin(tag);
-                return fail(base::ErrorCode::kInvalidArgument,
-                            "plugin output port description is invalid", plugin_id);
+                return fail_registration(base::ErrorCode::kInvalidArgument,
+                                         "plugin output port description is invalid");
             }
             NodeSocketDescriptor socket;
             socket.name = source.outputs[port].name;
@@ -309,39 +310,34 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
         }
         for (std::uint32_t parameter = 0; parameter < source.param_count; ++parameter) {
             if (source.params == nullptr) {
-                registry_->remove_plugin(tag);
-                return fail(base::ErrorCode::kInvalidArgument, "plugin param table is missing",
-                            plugin_id);
+                return fail_registration(base::ErrorCode::kInvalidArgument,
+                                         "plugin param table is missing");
             }
             ParamDescriptor param = convert_param(source.params[parameter]);
             if (param.id.empty()) {
-                registry_->remove_plugin(tag);
-                return fail(base::ErrorCode::kInvalidArgument,
-                            "plugin parameter description is invalid", plugin_id);
+                return fail_registration(base::ErrorCode::kInvalidArgument,
+                                         "plugin parameter description is invalid");
             }
             descriptor.params.push_back(std::move(param));
         }
         const base::Status registered_status =
             registry_->register_descriptor(std::move(descriptor), tag);
         if (!registered_status.ok()) {
-            registry_->remove_plugin(tag);
-            return fail(registered_status.code(), registered_status.message(), plugin_id);
+            return fail_registration(registered_status.code(), registered_status.message());
         }
     }
 
     const RookieRenderEntryC* render_entries =
         static_cast<const RookieRenderEntryC*>(manifest->render_entries);
     if (manifest->render_count > 0 && render_entries == nullptr) {
-        registry_->remove_plugin(tag);
-        return fail(base::ErrorCode::kInvalidArgument, "plugin render entry table is missing",
-                    plugin_id);
+        return fail_registration(base::ErrorCode::kInvalidArgument,
+                                 "plugin render entry table is missing");
     }
     for (std::uint32_t index = 0; index < manifest->render_count; ++index) {
         const RookieRenderEntryC& entry = render_entries[index];
         if (entry.type_id == nullptr || entry.type_id[0] == '\0') {
-            registry_->remove_plugin(tag);
-            return fail(base::ErrorCode::kInvalidArgument, "plugin render type id is missing",
-                        plugin_id);
+            return fail_registration(base::ErrorCode::kInvalidArgument,
+                                     "plugin render type id is missing");
         }
         const std::string type_id = entry.type_id;
         const std::uint32_t version = entry.type_version;
@@ -353,24 +349,21 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
                     std::make_unique<PluginRenderNode>(type_id, version, ops));
             });
         if (!registered.ok()) {
-            registry_->remove_plugin(tag);
-            return fail(registered.code(), registered.message(), plugin_id);
+            return fail_registration(registered.code(), registered.message());
         }
     }
 
     const RookieTaskEntryC* task_entries =
         static_cast<const RookieTaskEntryC*>(manifest->task_entries);
     if (manifest->task_count > 0 && task_entries == nullptr) {
-        registry_->remove_plugin(tag);
-        return fail(base::ErrorCode::kInvalidArgument, "plugin task entry table is missing",
-                    plugin_id);
+        return fail_registration(base::ErrorCode::kInvalidArgument,
+                                 "plugin task entry table is missing");
     }
     for (std::uint32_t index = 0; index < manifest->task_count; ++index) {
         const RookieTaskEntryC& entry = task_entries[index];
         if (entry.type_id == nullptr || entry.type_id[0] == '\0') {
-            registry_->remove_plugin(tag);
-            return fail(base::ErrorCode::kInvalidArgument, "plugin task type id is missing",
-                        plugin_id);
+            return fail_registration(base::ErrorCode::kInvalidArgument,
+                                     "plugin task type id is missing");
         }
         const std::string type_id = entry.type_id;
         const std::uint32_t version = entry.type_version;
@@ -380,8 +373,7 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
                     std::make_unique<PluginTaskNode>(type_id, version, ops)));
             });
         if (!registered.ok()) {
-            registry_->remove_plugin(tag);
-            return fail(registered.code(), registered.message(), plugin_id);
+            return fail_registration(registered.code(), registered.message());
         }
     }
 

@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <set>
+#include <string_view>
 #include <utility>
 
 namespace rookie::nle {
 namespace {
+
+using TypeKey = std::pair<std::string, std::uint32_t>;
 
 base::Status validate_descriptor(const NodeDescriptor& descriptor) {
     if (descriptor.type_id.empty()) {
@@ -68,6 +71,63 @@ base::Status validate_descriptor(const NodeDescriptor& descriptor) {
         }
     }
     return base::Status::success();
+}
+
+template <typename Factory>
+base::Status register_tier_factory(std::map<TypeKey, Factory>& factories,
+                                   const NodeRegistry& registry, const std::string& type_id,
+                                   std::uint32_t version, NodeTier tier, std::string_view kind,
+                                   Factory factory) {
+    if (type_id.empty()) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   std::string(kind) + " type id is empty");
+    }
+    if (version == 0) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   std::string(kind) + " type version must be positive");
+    }
+    if (!factory) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   std::string(kind) + " factory is empty");
+    }
+    const auto resolved = registry.descriptor(type_id, version);
+    if (!resolved.ok()) {
+        return resolved.status();
+    }
+    if (resolved.value().tier != tier) {
+        return base::Status::error(
+            base::ErrorCode::kInvalidArgument,
+            std::string("node type is not a ") + std::string(kind) + ": " + type_id);
+    }
+    const TypeKey key{type_id, version};
+    if (factories.contains(key)) {
+        return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                   std::string(kind) + " factory already registered: " + type_id);
+    }
+    factories.emplace(key, std::move(factory));
+    return base::Status::success();
+}
+
+template <typename Factory>
+base::Result<Factory> find_tier_factory(const std::map<TypeKey, Factory>& factories,
+                                        const NodeRegistry& registry, const std::string& type_id,
+                                        std::optional<std::uint32_t> version, NodeTier tier,
+                                        std::string_view kind) {
+    const auto resolved = registry.descriptor(type_id, version);
+    if (!resolved.ok()) {
+        return resolved.status();
+    }
+    if (resolved.value().tier != tier) {
+        return base::Status::error(
+            base::ErrorCode::kInvalidArgument,
+            std::string("node type is not a ") + std::string(kind) + ": " + type_id);
+    }
+    const auto iterator = factories.find({resolved.value().type_id, resolved.value().version});
+    if (iterator == factories.end() || !iterator->second) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   std::string(kind) + " factory is not registered: " + type_id);
+    }
+    return iterator->second;
 }
 
 }  // namespace
@@ -140,87 +200,41 @@ base::Status NodeRegistry::register_clip_factory(const std::string& type_id, std
     if (!resolved.ok()) {
         return resolved.status();
     }
-    if (resolved.value().tier != NodeTier::Clip) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "clip factory requires a Clip tier descriptor: " + type_id);
-    }
     if (!resolved.value().preview_supported || !resolved.value().export_supported) {
         return base::Status::error(
             base::ErrorCode::kInvalidArgument,
             "clip factory descriptor must support preview and export: " + type_id);
     }
-    if (!factory) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument, "clip factory is empty");
-    }
-    const auto key = std::make_pair(type_id, version);
-    if (clip_factories_.contains(key)) {
-        return base::Status::error(base::ErrorCode::kAlreadyExists,
-                                   "clip factory already registered: " + type_id);
-    }
-    clip_factories_.emplace(key, std::move(factory));
-    return base::Status::success();
+    return register_tier_factory(clip_factories_, *this, type_id, version, NodeTier::Clip, "clip",
+                                 std::move(factory));
 }
 
 base::Result<std::unique_ptr<ClipCompiler>> NodeRegistry::create_clip_compiler(
     const std::string& type_id, std::optional<std::uint32_t> version) const {
-    const auto descriptor = this->descriptor(type_id, version);
-    if (!descriptor.ok()) {
-        return descriptor.status();
+    auto factory =
+        find_tier_factory(clip_factories_, *this, type_id, version, NodeTier::Clip, "clip");
+    if (!factory.ok()) {
+        return factory.status();
     }
-    if (descriptor.value().tier != NodeTier::Clip) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "node type is not a Clip node: " + type_id);
-    }
-    const auto iterator =
-        clip_factories_.find({descriptor.value().type_id, descriptor.value().version});
-    if (iterator == clip_factories_.end() || !iterator->second) {
-        return base::Status::error(base::ErrorCode::kNotFound,
-                                   "clip compiler is not registered: " + type_id);
-    }
-    return iterator->second();
+    return factory.value()();
 }
 
 base::Status NodeRegistry::register_render_factory(const std::string& type_id,
                                                    std::uint32_t version,
                                                    RenderNodeFactory factory) {
-    const auto resolved = this->descriptor(type_id, version);
-    if (!resolved.ok()) {
-        return resolved.status();
-    }
-    if (resolved.value().tier != NodeTier::Render) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "render factory requires a Render tier descriptor: " + type_id);
-    }
-    if (!factory) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument, "render factory is empty");
-    }
-    const auto key = std::make_pair(type_id, version);
-    if (render_factories_.contains(key)) {
-        return base::Status::error(base::ErrorCode::kAlreadyExists,
-                                   "render factory already registered: " + type_id);
-    }
-    render_factories_.emplace(key, std::move(factory));
-    return base::Status::success();
+    return register_tier_factory(render_factories_, *this, type_id, version, NodeTier::Render,
+                                 "render", std::move(factory));
 }
 
 base::Result<std::unique_ptr<RenderNode>> NodeRegistry::create_render(
     const std::string& type_id, std::optional<std::uint32_t> version,
     const RenderPrepareContext& context) const {
-    const auto resolved = this->descriptor(type_id, version);
-    if (!resolved.ok()) {
-        return resolved.status();
+    auto factory =
+        find_tier_factory(render_factories_, *this, type_id, version, NodeTier::Render, "render");
+    if (!factory.ok()) {
+        return factory.status();
     }
-    if (resolved.value().tier != NodeTier::Render) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "node type is not a Render node: " + type_id);
-    }
-    const auto iterator =
-        render_factories_.find({resolved.value().type_id, resolved.value().version});
-    if (iterator == render_factories_.end() || !iterator->second) {
-        return base::Status::error(base::ErrorCode::kNotFound,
-                                   "render node factory is not registered: " + type_id);
-    }
-    auto created = iterator->second(context);
+    auto created = factory.value()(context);
     if (!created.ok()) {
         return created.status();
     }
@@ -237,40 +251,20 @@ base::Result<std::unique_ptr<RenderNode>> NodeRegistry::create_render(
 
 base::Status NodeRegistry::register_task_factory(const std::string& type_id, std::uint32_t version,
                                                  TaskNodeFactory factory) {
-    if (type_id.empty()) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument, "task type id is empty");
-    }
-    if (!factory) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument, "task factory is empty");
-    }
-    const auto key = std::make_pair(type_id, version);
-    if (entries_.find(key) == entries_.end()) {
-        return base::Status::error(base::ErrorCode::kNotFound,
-                                   "task descriptor is not registered: " + type_id);
-    }
-    if (entries_.at(key).descriptor.tier != NodeTier::Processing) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "node type is not a Processing task: " + type_id);
-    }
-    task_factories_[key] = std::move(factory);
-    return base::Status::success();
+    return register_tier_factory(task_factories_, *this, type_id, version, NodeTier::Processing,
+                                 "task", std::move(factory));
 }
 
 base::Result<std::unique_ptr<TaskNode>> NodeRegistry::create_task(
     const std::string& type_id, std::optional<std::uint32_t> version) const {
+    auto factory =
+        find_tier_factory(task_factories_, *this, type_id, version, NodeTier::Processing, "task");
+    if (!factory.ok()) {
+        return factory.status();
+    }
     const auto resolved = descriptor(type_id, version);
     if (!resolved.ok()) {
         return resolved.status();
-    }
-    if (resolved.value().tier != NodeTier::Processing) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "node type is not a Processing task: " + type_id);
-    }
-    const auto iterator =
-        task_factories_.find({resolved.value().type_id, resolved.value().version});
-    if (iterator == task_factories_.end() || !iterator->second) {
-        return base::Status::error(base::ErrorCode::kNotFound,
-                                   "task factory is not registered: " + type_id);
     }
     TaskInitializeContext context;
     context.id = generate_uuid_v7();
@@ -281,7 +275,7 @@ base::Result<std::unique_ptr<TaskNode>> NodeRegistry::create_task(
             context.params.constants[descriptor_entry.id] = descriptor_entry.default_value;
         }
     }
-    auto created = iterator->second(context);
+    auto created = factory.value()(context);
     if (!created.ok()) {
         return created.status();
     }
@@ -295,18 +289,9 @@ base::Result<std::unique_ptr<TaskNode>> NodeRegistry::create_task(
 void NodeRegistry::remove_plugin(const std::string& plugin_id) {
     for (auto iterator = entries_.begin(); iterator != entries_.end();) {
         if (iterator->second.plugin_id == plugin_id) {
-            const auto factory = clip_factories_.find(iterator->first);
-            if (factory != clip_factories_.end()) {
-                clip_factories_.erase(factory);
-            }
-            const auto render_factory = render_factories_.find(iterator->first);
-            if (render_factory != render_factories_.end()) {
-                render_factories_.erase(render_factory);
-            }
-            const auto task_factory = task_factories_.find(iterator->first);
-            if (task_factory != task_factories_.end()) {
-                task_factories_.erase(task_factory);
-            }
+            clip_factories_.erase(iterator->first);
+            render_factories_.erase(iterator->first);
+            task_factories_.erase(iterator->first);
             iterator = entries_.erase(iterator);
         } else {
             ++iterator;

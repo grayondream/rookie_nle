@@ -18,7 +18,7 @@ namespace rookie::nle {
 namespace {
 
 base::Status run_preview_task(const NleSessionImpl& session, const std::string& type_id,
-                              const std::vector<std::uint8_t>& input) {
+                              const std::string& media_path) {
     if (session.node_registry == nullptr) {
         return base::Status::error(base::ErrorCode::kInternal,
                                    "session node registry is unavailable");
@@ -30,7 +30,8 @@ base::Status run_preview_task(const NleSessionImpl& session, const std::string& 
     TaskExecutionContext context;
     context.type_id = type_id;
     context.range = FrameRange{0, 1};
-    context.inputs.push_back(TaskArtifact{"preview_request", input});
+    context.inputs.push_back(TaskArtifact{
+        "preview_request", std::vector<std::uint8_t>(media_path.begin(), media_path.end())});
     TaskArtifact output;
     return task.value()->execute(context, output);
 }
@@ -94,10 +95,8 @@ base::Result<ThumbnailResult> MediaService::thumbnail(MediaId id, Resolution max
                                    "audio assets do not provide video thumbnails");
     }
     const std::filesystem::path path = resolve_project_path(asset->path, session_->media_root());
-    const std::string path_text = path.generic_string();
     const auto path_status =
-        run_preview_task(*session_, "rookie.task.media_thumbnail",
-                         std::vector<std::uint8_t>(path_text.begin(), path_text.end()));
+        run_preview_task(*session_, "rookie.task.media_thumbnail", path.generic_string());
     if (!path_status.ok()) {
         return path_status;
     }
@@ -154,10 +153,9 @@ base::Result<std::vector<ClipThumbnail>> TimelineService::clip_thumbnails(
     if (media->offline || clip->flags.offline) {
         return base::Status::error(base::ErrorCode::kNotFound, "clip media is offline");
     }
-    const std::string media_path = resolve_media_path(*session_, *media).generic_string();
     const auto task_status =
         run_preview_task(*session_, "rookie.task.clip_thumbnails",
-                         std::vector<std::uint8_t>(media_path.begin(), media_path.end()));
+                         resolve_media_path(*session_, *media).generic_string());
     if (!task_status.ok()) {
         return task_status;
     }
@@ -239,10 +237,9 @@ base::Result<AudioWaveformSnapshot> TimelineService::audio_waveform(
     if (timeline_samples <= 0 || source_duration <= 0) {
         return invalid("clip has no audible duration");
     }
-    const std::string audio_path = resolve_media_path(*session_, *media).generic_string();
     const auto waveform_task_status =
         run_preview_task(*session_, "rookie.task.audio_waveform",
-                         std::vector<std::uint8_t>(audio_path.begin(), audio_path.end()));
+                         resolve_media_path(*session_, *media).generic_string());
     if (!waveform_task_status.ok()) {
         return waveform_task_status;
     }

@@ -95,19 +95,18 @@ TEST(TaskNodeTest, TaskSchemaAndProgress) {
     descriptor.params = {
         ParamDescriptor{"gain", "Gain", ParamValueType::Float, 0.5F, {}, {}, 0.0, false}};
     ASSERT_TRUE(registry->register_descriptor(descriptor, "test").ok());
-    ASSERT_TRUE(registry
-                    ->register_task_factory(
-                        "test.task.recording", 1,
-                        [](const TaskInitializeContext& init) {
-                            auto node = std::make_unique<RecordingTask>();
-                            EXPECT_EQ(init.type_id, "test.task.recording");
-                            EXPECT_EQ(init.version, 1U);
-                            EXPECT_FLOAT_EQ(std::get<float>(init.params.constants.at("gain")),
-                                            0.5F);
-                            return base::Result<std::unique_ptr<TaskNode>>(
-                                std::unique_ptr<TaskNode>(std::move(node)));
-                        })
-                    .ok());
+    const auto factory = [](const TaskInitializeContext& init) {
+        auto node = std::make_unique<RecordingTask>();
+        EXPECT_EQ(init.type_id, "test.task.recording");
+        EXPECT_EQ(init.version, 1U);
+        EXPECT_FLOAT_EQ(std::get<float>(init.params.constants.at("gain")), 0.5F);
+        return base::Result<std::unique_ptr<TaskNode>>(std::unique_ptr<TaskNode>(std::move(node)));
+    };
+    ASSERT_TRUE(registry->register_task_factory("test.task.recording", 1, factory).ok());
+    const base::Status duplicate =
+        registry->register_task_factory("test.task.recording", 1, factory);
+    EXPECT_FALSE(duplicate.ok());
+    EXPECT_EQ(duplicate.code(), base::ErrorCode::kAlreadyExists);
     auto created = registry->create_task("test.task.recording");
     ASSERT_TRUE(created.ok());
     auto* recording = static_cast<RecordingTask*>(created.value().get());
