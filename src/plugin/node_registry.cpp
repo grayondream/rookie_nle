@@ -9,8 +9,7 @@ namespace {
 
 base::Status validate_descriptor(const NodeDescriptor& descriptor) {
     if (descriptor.type_id.empty()) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "node type id is empty");
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "node type id is empty");
     }
     if (descriptor.version == 0) {
         return base::Status::error(base::ErrorCode::kInvalidArgument,
@@ -87,11 +86,10 @@ base::Status NodeRegistry::register_descriptor(NodeDescriptor descriptor, std::s
     return base::Status::success();
 }
 
-base::Result<NodeDescriptor> NodeRegistry::descriptor(
-    const std::string& type_id, std::optional<std::uint32_t> version) const {
+base::Result<NodeDescriptor> NodeRegistry::descriptor(const std::string& type_id,
+                                                      std::optional<std::uint32_t> version) const {
     if (type_id.empty()) {
-        return base::Status::error(base::ErrorCode::kInvalidArgument,
-                                   "node type id is empty");
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "node type id is empty");
     }
     if (version.has_value()) {
         const auto iterator = entries_.find({type_id, *version});
@@ -107,8 +105,7 @@ base::Result<NodeDescriptor> NodeRegistry::descriptor(
                                    "node type not registered: " + type_id);
     }
     auto best = iterator;
-    for (auto current = iterator; current != entries_.end() &&
-                                  current->first.first == type_id;
+    for (auto current = iterator; current != entries_.end() && current->first.first == type_id;
          ++current) {
         if (current->first.second > best->first.second) {
             best = current;
@@ -137,9 +134,59 @@ std::vector<NodeDescriptor> NodeRegistry::list(std::optional<NodeTier> tier) con
     return result;
 }
 
+base::Status NodeRegistry::register_clip_factory(const std::string& type_id, std::uint32_t version,
+                                                 ClipCompilerFactory factory) {
+    const auto resolved = this->descriptor(type_id, version);
+    if (!resolved.ok()) {
+        return resolved.status();
+    }
+    if (resolved.value().tier != NodeTier::Clip) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "clip factory requires a Clip tier descriptor: " + type_id);
+    }
+    if (!resolved.value().preview_supported || !resolved.value().export_supported) {
+        return base::Status::error(
+            base::ErrorCode::kInvalidArgument,
+            "clip factory descriptor must support preview and export: " + type_id);
+    }
+    if (!factory) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "clip factory is empty");
+    }
+    const auto key = std::make_pair(type_id, version);
+    if (clip_factories_.contains(key)) {
+        return base::Status::error(base::ErrorCode::kAlreadyExists,
+                                   "clip factory already registered: " + type_id);
+    }
+    clip_factories_.emplace(key, std::move(factory));
+    return base::Status::success();
+}
+
+base::Result<std::unique_ptr<ClipCompiler>> NodeRegistry::create_clip_compiler(
+    const std::string& type_id, std::optional<std::uint32_t> version) const {
+    const auto descriptor = this->descriptor(type_id, version);
+    if (!descriptor.ok()) {
+        return descriptor.status();
+    }
+    if (descriptor.value().tier != NodeTier::Clip) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type is not a Clip node: " + type_id);
+    }
+    const auto iterator =
+        clip_factories_.find({descriptor.value().type_id, descriptor.value().version});
+    if (iterator == clip_factories_.end() || !iterator->second) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "clip compiler is not registered: " + type_id);
+    }
+    return iterator->second();
+}
+
 void NodeRegistry::remove_plugin(const std::string& plugin_id) {
     for (auto iterator = entries_.begin(); iterator != entries_.end();) {
         if (iterator->second.plugin_id == plugin_id) {
+            const auto factory = clip_factories_.find(iterator->first);
+            if (factory != clip_factories_.end()) {
+                clip_factories_.erase(factory);
+            }
             iterator = entries_.erase(iterator);
         } else {
             ++iterator;
