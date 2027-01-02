@@ -1,5 +1,3 @@
-#include "nle/services.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -10,12 +8,32 @@
 #include "media/audio_decoder.h"
 #include "media/media_validation.h"
 #include "media/video_decoder.h"
+#include "nle/services.h"
 #include "nle/session_impl.h"
+#include "plugin/task_node.h"
 #include "timeline/audio.h"
 #include "timeline/frame_mapping.h"
 
 namespace rookie::nle {
 namespace {
+
+base::Status run_preview_task(const NleSessionImpl& session, const std::string& type_id,
+                              const std::vector<std::uint8_t>& input) {
+    if (session.node_registry == nullptr) {
+        return base::Status::error(base::ErrorCode::kInternal,
+                                   "session node registry is unavailable");
+    }
+    auto task = session.node_registry->create_task(type_id);
+    if (!task.ok()) {
+        return task.status();
+    }
+    TaskExecutionContext context;
+    context.type_id = type_id;
+    context.range = FrameRange{0, 1};
+    context.inputs.push_back(TaskArtifact{"preview_request", input});
+    TaskArtifact output;
+    return task.value()->execute(context, output);
+}
 
 base::Status invalid(std::string message) {
     return base::Status::error(base::ErrorCode::kInvalidArgument, std::move(message));
@@ -75,12 +93,19 @@ base::Result<ThumbnailResult> MediaService::thumbnail(MediaId id, Resolution max
         return base::Status::error(base::ErrorCode::kNotSupported,
                                    "audio assets do not provide video thumbnails");
     }
-    const std::filesystem::path path =
-        resolve_project_path(asset->path, session_->media_root());
+    const std::filesystem::path path = resolve_project_path(asset->path, session_->media_root());
+    const std::string path_text = path.generic_string();
+    const auto path_status =
+        run_preview_task(*session_, "rookie.task.media_thumbnail",
+                         std::vector<std::uint8_t>(path_text.begin(), path_text.end()));
+    if (!path_status.ok()) {
+        return path_status;
+    }
     VideoDecodeOptions options;
     options.target_format = PixelFormat::RGBA8Unorm;
-    options.target_resolution = fit_resolution(asset->resolution, max_size.width > 0 ? max_size.width : 320,
-                                               max_size.height > 0 ? max_size.height : 180);
+    options.target_resolution =
+        fit_resolution(asset->resolution, max_size.width > 0 ? max_size.width : 320,
+                       max_size.height > 0 ? max_size.height : 180);
     auto decoder = VideoDecoder::open(path, options);
     if (!decoder.ok()) {
         return decoder.status();
@@ -129,6 +154,13 @@ base::Result<std::vector<ClipThumbnail>> TimelineService::clip_thumbnails(
     if (media->offline || clip->flags.offline) {
         return base::Status::error(base::ErrorCode::kNotFound, "clip media is offline");
     }
+    const std::string media_path = resolve_media_path(*session_, *media).generic_string();
+    const auto task_status =
+        run_preview_task(*session_, "rookie.task.clip_thumbnails",
+                         std::vector<std::uint8_t>(media_path.begin(), media_path.end()));
+    if (!task_status.ok()) {
+        return task_status;
+    }
     VideoDecodeOptions options;
     options.stream_index = media->stream_index >= 0 ? media->stream_index : -1;
     options.target_format = PixelFormat::RGBA8Unorm;
@@ -143,8 +175,8 @@ base::Result<std::vector<ClipThumbnail>> TimelineService::clip_thumbnails(
         FrameNumber source_frame =
             map_clip_frame(*clip, timeline->project_frame_rate, timeline_frame);
         if (clip->source_range.valid() && !clip->source_range.empty()) {
-            source_frame = std::clamp(source_frame, clip->source_range.start,
-                                      clip->source_range.end() - 1);
+            source_frame =
+                std::clamp(source_frame, clip->source_range.start, clip->source_range.end() - 1);
         }
         auto decoded = decoder.value().decode_frame(source_frame);
         if (!decoded.ok()) {
@@ -202,10 +234,17 @@ base::Result<AudioWaveformSnapshot> TimelineService::audio_waveform(
         clip->timeline_range.duration, timeline->project_frame_rate, sample_rate);
     const std::int64_t source_start =
         audio_sample_for_frame(clip->source_range.start, clip->source_frame_rate, sample_rate);
-    const std::int64_t source_duration = audio_sample_for_frame(
-        clip->source_range.duration, clip->source_frame_rate, sample_rate);
+    const std::int64_t source_duration =
+        audio_sample_for_frame(clip->source_range.duration, clip->source_frame_rate, sample_rate);
     if (timeline_samples <= 0 || source_duration <= 0) {
         return invalid("clip has no audible duration");
+    }
+    const std::string audio_path = resolve_media_path(*session_, *media).generic_string();
+    const auto waveform_task_status =
+        run_preview_task(*session_, "rookie.task.audio_waveform",
+                         std::vector<std::uint8_t>(audio_path.begin(), audio_path.end()));
+    if (!waveform_task_status.ok()) {
+        return waveform_task_status;
     }
     AudioDecodeOptions options;
     options.stream_index = -1;
@@ -225,14 +264,14 @@ base::Result<AudioWaveformSnapshot> TimelineService::audio_waveform(
     snapshot.min_peaks.assign(static_cast<std::size_t>(buckets), 0.0F);
     snapshot.max_peaks.assign(static_cast<std::size_t>(buckets), 0.0F);
 
-    const double speed = (clip->speed.valid() && clip->speed.num > 0 && clip->speed.den > 0)
-                             ? static_cast<double>(clip->speed.num) /
-                                   static_cast<double>(clip->speed.den)
-                             : 1.0;
-    const std::int64_t expected_source_samples =
-        std::max<std::int64_t>(1, static_cast<std::int64_t>(
-                                       std::llround(static_cast<double>(timeline_samples) * speed)));
-    const std::int64_t source_limit = source_start + std::min(source_duration, expected_source_samples);
+    const double speed =
+        (clip->speed.valid() && clip->speed.num > 0 && clip->speed.den > 0)
+            ? static_cast<double>(clip->speed.num) / static_cast<double>(clip->speed.den)
+            : 1.0;
+    const std::int64_t expected_source_samples = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>(std::llround(static_cast<double>(timeline_samples) * speed)));
+    const std::int64_t source_limit =
+        source_start + std::min(source_duration, expected_source_samples);
     std::int64_t cursor = source_start;
     while (cursor < source_limit) {
         auto decoded = decoder.value().decode_next();
@@ -264,8 +303,7 @@ base::Result<AudioWaveformSnapshot> TimelineService::audio_waveform(
                                      static_cast<std::size_t>(channel)];
             }
             const float value = std::clamp(sum / static_cast<float>(chunk.channels), -1.0F, 1.0F);
-            const double timeline_progress =
-                static_cast<double>(absolute - source_start) / speed;
+            const double timeline_progress = static_cast<double>(absolute - source_start) / speed;
             const int bucket = std::clamp(
                 static_cast<int>(timeline_progress / static_cast<double>(timeline_samples) *
                                  static_cast<double>(buckets)),

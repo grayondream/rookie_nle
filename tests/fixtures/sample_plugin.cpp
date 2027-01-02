@@ -26,6 +26,8 @@ const RookieNodeDescC kNodes[] = {
      kParams, 1, 1ULL << 1, 1, 1, 1},
     {"test.render.invert", 1, ROOKIE_NODE_TIER_RENDER, "Test Invert", "Effect", kInputs, 1,
      kOutputs, 1, kParams, 1, 1ULL << 1, 1, 1, 1},
+    {"test.task.count_bytes", 1, ROOKIE_NODE_TIER_PROCESSING, "Test Count Bytes", "Task", nullptr,
+     0, nullptr, 0, nullptr, 0, 1ULL << 0, 1, 1, 1},
 };
 
 std::atomic<int> g_prepare_calls{0};
@@ -100,19 +102,86 @@ const RookieRenderEntryC kRenderEntries[] = {
       &invert_content_signature}},
 };
 
+struct CountTaskState {
+    std::atomic<bool> cancelled{false};
+};
+
+void* count_task_create(void) {
+    return new CountTaskState();
+}
+
+void count_task_destroy(void* handle) {
+    delete static_cast<CountTaskState*>(handle);
+}
+
+void count_task_cancel(void* handle) {
+    if (handle != nullptr) {
+        static_cast<CountTaskState*>(handle)->cancelled.store(true);
+    }
+}
+
+std::int32_t count_task_execute(void* handle, RookieTaskExecC* exec) {
+    if (handle == nullptr || exec == nullptr) {
+        return 1;
+    }
+    auto* state = static_cast<CountTaskState*>(handle);
+    if (state->cancelled.load() ||
+        (exec->is_cancelled != nullptr && exec->is_cancelled(exec->cancel_user) != 0)) {
+        return 2;
+    }
+    if (exec->on_progress != nullptr) {
+        exec->on_progress(exec->progress_user, 1, 0, 1, "counting");
+    }
+    std::uint64_t total = 0;
+    for (std::uint32_t index = 0; index < exec->input_count; ++index) {
+        if (exec->inputs != nullptr) {
+            total += static_cast<std::uint64_t>(exec->inputs[index].size);
+        }
+    }
+    if (exec->on_progress != nullptr) {
+        exec->on_progress(exec->progress_user, 1, 1, 1, "counted");
+    }
+    auto* output = new std::uint8_t[sizeof(std::uint64_t)];
+    for (std::size_t byte = 0; byte < sizeof(std::uint64_t); ++byte) {
+        output[byte] = static_cast<std::uint8_t>((total >> (byte * 8U)) & 0xFFU);
+    }
+    if (exec->output != nullptr) {
+        exec->output->schema = "count";
+        exec->output->bytes = output;
+        exec->output->size = sizeof(std::uint64_t);
+    } else {
+        delete[] output;
+    }
+    if (exec->on_progress != nullptr) {
+        exec->on_progress(exec->progress_user, 3, 1, 1, "done");
+    }
+    return 0;
+}
+
+void count_task_free_buffer(void* pointer) {
+    delete[] static_cast<std::uint8_t*>(pointer);
+}
+
+const RookieTaskEntryC kTaskEntries[] = {
+    {"test.task.count_bytes",
+     1,
+     {&count_task_create, &count_task_destroy, &count_task_execute, &count_task_cancel,
+      &count_task_free_buffer}},
+};
+
 const RookiePluginManifest kManifest = {
     sizeof(RookiePluginManifest),
     ROOKIE_PLUGIN_ABI_VERSION,
     "test.fixture",
     "1.0.0",
     kNodes,
-    3,
+    4,
     nullptr,
     0,
     kRenderEntries,
     1,
-    nullptr,
-    0,
+    kTaskEntries,
+    1,
 };
 
 }  // namespace

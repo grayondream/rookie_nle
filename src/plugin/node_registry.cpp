@@ -235,6 +235,63 @@ base::Result<std::unique_ptr<RenderNode>> NodeRegistry::create_render(
     return created;
 }
 
+base::Status NodeRegistry::register_task_factory(const std::string& type_id, std::uint32_t version,
+                                                 TaskNodeFactory factory) {
+    if (type_id.empty()) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "task type id is empty");
+    }
+    if (!factory) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument, "task factory is empty");
+    }
+    const auto key = std::make_pair(type_id, version);
+    if (entries_.find(key) == entries_.end()) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "task descriptor is not registered: " + type_id);
+    }
+    if (entries_.at(key).descriptor.tier != NodeTier::Processing) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type is not a Processing task: " + type_id);
+    }
+    task_factories_[key] = std::move(factory);
+    return base::Status::success();
+}
+
+base::Result<std::unique_ptr<TaskNode>> NodeRegistry::create_task(
+    const std::string& type_id, std::optional<std::uint32_t> version) const {
+    const auto resolved = descriptor(type_id, version);
+    if (!resolved.ok()) {
+        return resolved.status();
+    }
+    if (resolved.value().tier != NodeTier::Processing) {
+        return base::Status::error(base::ErrorCode::kInvalidArgument,
+                                   "node type is not a Processing task: " + type_id);
+    }
+    const auto iterator =
+        task_factories_.find({resolved.value().type_id, resolved.value().version});
+    if (iterator == task_factories_.end() || !iterator->second) {
+        return base::Status::error(base::ErrorCode::kNotFound,
+                                   "task factory is not registered: " + type_id);
+    }
+    TaskInitializeContext context;
+    context.id = generate_uuid_v7();
+    context.type_id = resolved.value().type_id;
+    context.version = resolved.value().version;
+    for (const ParamDescriptor& descriptor_entry : resolved.value().params) {
+        if (!descriptor_entry.id.empty()) {
+            context.params.constants[descriptor_entry.id] = descriptor_entry.default_value;
+        }
+    }
+    auto created = iterator->second(context);
+    if (!created.ok()) {
+        return created.status();
+    }
+    if (!created.value()) {
+        return base::Status::error(base::ErrorCode::kInternal,
+                                   "task factory returned null: " + type_id);
+    }
+    return created;
+}
+
 void NodeRegistry::remove_plugin(const std::string& plugin_id) {
     for (auto iterator = entries_.begin(); iterator != entries_.end();) {
         if (iterator->second.plugin_id == plugin_id) {
@@ -245,6 +302,10 @@ void NodeRegistry::remove_plugin(const std::string& plugin_id) {
             const auto render_factory = render_factories_.find(iterator->first);
             if (render_factory != render_factories_.end()) {
                 render_factories_.erase(render_factory);
+            }
+            const auto task_factory = task_factories_.find(iterator->first);
+            if (task_factory != task_factories_.end()) {
+                task_factories_.erase(task_factory);
             }
             iterator = entries_.erase(iterator);
         } else {

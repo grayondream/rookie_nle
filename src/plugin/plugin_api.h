@@ -100,6 +100,41 @@ typedef struct RookieRenderEntryC {
     RookieRenderOpsC ops;
 } RookieRenderEntryC;
 
+typedef struct RookieArtifactC {
+    const char* schema;
+    const uint8_t* bytes;
+    size_t size;
+} RookieArtifactC;
+
+typedef void (*RookieTaskProgressFn)(void* user, int32_t state, int64_t frame, int64_t total,
+                                     const char* message);
+
+typedef struct RookieTaskExecC {
+    int64_t range_start;
+    int64_t range_duration;
+    const RookieArtifactC* inputs;
+    uint32_t input_count;
+    RookieArtifactC* output;
+    RookieTaskProgressFn on_progress;
+    void* progress_user;
+    int32_t (*is_cancelled)(void* user);
+    void* cancel_user;
+} RookieTaskExecC;
+
+typedef struct RookieTaskOpsC {
+    void* (*create)(void);
+    void (*destroy)(void* handle);
+    int32_t (*execute)(void* handle, RookieTaskExecC* exec);
+    void (*cancel)(void* handle);
+    void (*free_buffer)(void* pointer);
+} RookieTaskOpsC;
+
+typedef struct RookieTaskEntryC {
+    const char* type_id;
+    uint32_t type_version;
+    RookieTaskOpsC ops;
+} RookieTaskEntryC;
+
 typedef struct RookiePluginManifest {
     uint32_t struct_size;
     uint32_t abi_version;

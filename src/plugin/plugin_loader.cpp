@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "plugin/plugin_render_node.h"
+#include "plugin/plugin_task_node.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -345,6 +346,33 @@ base::Status PluginHost::load_file(const std::filesystem::path& path) {
                 const RenderPrepareContext&) -> base::Result<std::unique_ptr<RenderNode>> {
                 return std::unique_ptr<RenderNode>(
                     std::make_unique<PluginRenderNode>(type_id, version, ops));
+            });
+        if (!registered.ok()) {
+            registry_->remove_plugin(tag);
+            return fail(registered.code(), registered.message(), plugin_id);
+        }
+    }
+
+    const RookieTaskEntryC* task_entries =
+        static_cast<const RookieTaskEntryC*>(manifest->task_entries);
+    if (manifest->task_count > 0 && task_entries == nullptr) {
+        registry_->remove_plugin(tag);
+        return fail(base::ErrorCode::kInvalidArgument, "plugin task entry table is missing",
+                    plugin_id);
+    }
+    for (std::uint32_t index = 0; index < manifest->task_count; ++index) {
+        const RookieTaskEntryC& entry = task_entries[index];
+        if (entry.type_id == nullptr || entry.type_id[0] == '\0') {
+            registry_->remove_plugin(tag);
+            return fail(base::ErrorCode::kInvalidArgument, "plugin task type id is missing",
+                        plugin_id);
+        }
+        const std::string type_id = entry.type_id;
+        const std::uint32_t version = entry.type_version;
+        const base::Status registered = registry_->register_task_factory(
+            type_id, version, [type_id, version, ops = entry.ops](const TaskInitializeContext&) {
+                return base::Result<std::unique_ptr<TaskNode>>(std::unique_ptr<TaskNode>(
+                    std::make_unique<PluginTaskNode>(type_id, version, ops)));
             });
         if (!registered.ok()) {
             registry_->remove_plugin(tag);

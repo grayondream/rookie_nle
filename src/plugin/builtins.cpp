@@ -3,6 +3,7 @@
 #include "algorithm/algorithm_registry.h"
 #include "plugin/node_descriptor.h"
 #include "plugin/render_builtins.h"
+#include "plugin/task_builtins.h"
 
 namespace rookie::nle {
 
@@ -100,6 +101,7 @@ void register_builtin_nodes(NodeRegistry& registry) {
         (void)registry.register_descriptor(std::move(descriptor), "builtin");
     }
     register_builtin_render_nodes(registry);
+    register_builtin_tasks(registry);
 }
 
 }  // namespace rookie::nle

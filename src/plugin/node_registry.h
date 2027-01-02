@@ -13,12 +13,16 @@
 #include "plugin/clip_plugin.h"
 #include "plugin/node_descriptor.h"
 #include "plugin/render_node.h"
+#include "plugin/task_host.h"
+#include "plugin/task_node.h"
 
 namespace rookie::nle {
 
 using ClipCompilerFactory = std::function<std::unique_ptr<ClipCompiler>()>;
 using RenderNodeFactory =
     std::function<base::Result<std::unique_ptr<RenderNode>>(const RenderPrepareContext&)>;
+using TaskNodeFactory =
+    std::function<base::Result<std::unique_ptr<TaskNode>>(const TaskInitializeContext&)>;
 
 class NodeRegistry {
    public:
@@ -35,6 +39,10 @@ class NodeRegistry {
     [[nodiscard]] base::Result<std::unique_ptr<RenderNode>> create_render(
         const std::string& type_id, std::optional<std::uint32_t> version,
         const RenderPrepareContext& context) const;
+    base::Status register_task_factory(const std::string& type_id, std::uint32_t version,
+                                       TaskNodeFactory factory);
+    [[nodiscard]] base::Result<std::unique_ptr<TaskNode>> create_task(
+        const std::string& type_id, std::optional<std::uint32_t> version = {}) const;
     void remove_plugin(const std::string& plugin_id);
 
    private:
@@ -46,6 +54,7 @@ class NodeRegistry {
     std::map<std::pair<std::string, std::uint32_t>, Entry> entries_{};
     std::map<std::pair<std::string, std::uint32_t>, ClipCompilerFactory> clip_factories_{};
     std::map<std::pair<std::string, std::uint32_t>, RenderNodeFactory> render_factories_{};
+    std::map<std::pair<std::string, std::uint32_t>, TaskNodeFactory> task_factories_{};
 };
 
 }  // namespace rookie::nle
